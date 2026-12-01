@@ -57,6 +57,8 @@ accepted <log key>
 
 `npm run dev:network` starts a test network and a blind peer on this machine and prints the commands to run next. `npm run dev:install -- <app token> <bootstrap>` starts a fake install that sends a sample every 5 seconds.
 
+An app that sends over the public DHT, such as `snake`, cannot reach a local test network. For it, run `npm run dev:network -- --public`: this starts only the blind peer, on the public DHT. Leave out the bootstrap nodes in the other commands.
+
 ## Related Repositories
 
 Pear has official templates for desktop, terminal, short-lived CLI, and mobile apps. See [Start from a template][from-a-template] to compare them and pick the one that matches what you're shipping.
