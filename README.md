@@ -4,7 +4,7 @@
 
 A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. It is the only writer of the app's metrics database. The install side is [pear-metrics].
 
-This package is in early development. It is the [hello-pear-bare] template with a new name and has no collector code yet. From the template:
+This package is in early development. It finds installs, checks that they joined with the app secret, and prints each sample's `firewalled` value. It does not save samples or build the database yet. It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -13,6 +13,8 @@ This package is in early development. It is the [hello-pear-bare] template with 
 
 ## Table of Contents
 
+- [Usage](#usage)
+  - [Try it locally](#try-it-locally)
 - [Related Repositories](#related-repositories)
 - [OS Support](#os-support)
 - [Requirements](#requirements)
@@ -29,6 +31,31 @@ This package is in early development. It is the [hello-pear-bare] template with 
   - [Signing Standalones](#signing-standalones)
 - [Project Structure](#project-structure)
 - [Troubleshooting](#troubleshooting)
+
+## Usage
+
+Create the keys for a new app once. This saves them in `collector.json` in the storage directory and prints the app token, which goes into the app:
+
+```sh
+npm start -- --storage ./collector --init --blind-peer <blind peer key>
+```
+
+Start the collector:
+
+```sh
+npm start -- --storage ./collector
+```
+
+It prints one line per install and per sample:
+
+```
+accepted <log key>
+<log key> firewalled=true
+```
+
+### Try it locally
+
+`npm run dev:network` starts a test network and a blind peer on this machine and prints the commands to run next. `npm run dev:install -- <app token> <bootstrap>` starts a fake install that sends a sample every 5 seconds.
 
 ## Related Repositories
 
@@ -157,6 +184,8 @@ npx pear-install pear://<key>
 
 - `npm run inline-worker` - update the committed worker and its runtime dependencies (maintainers)
 - `npm start` - run the Bare CLI in dev mode (`bare bin.mjs --no-updates`)
+- `npm run dev:network` - start a local test network and blind peer
+- `npm run dev:install` - start a fake install that sends samples
 - `npm test` - run `brittle-bare` tests
 - `npm run lint` - run prettier check and lunte
 - `npm run format` - format repository with prettier
@@ -187,7 +216,10 @@ The platform-specific `make:<platform>-<arch>` scripts build unsigned standalone
 
 - `bin.mjs` - CLI entrypoint and runtime wiring
 - `app.js` - update resource used by the entrypoint
-- `workers/main.js` - Bare worker example
+- `workers/main.js` - Bare worker: updates and the collector
+- `lib/collector.js` - finds installs and reads their samples
+- `lib/keys.js` - creates, saves and loads the collector's keys
+- `scripts/dev-*.js` - local test network and fake install
 - `scripts/make.js` - standalone builder with host selection, signing, and notarization support
 - `test/index.js` - brittle-bare tests
 

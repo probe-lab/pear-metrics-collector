@@ -10,6 +10,7 @@ const createTestnet = require('hyperdht/testnet')
 const entry = require('pear-metrics/lib/entry')
 const Token = require('pear-metrics/lib/token')
 const Collector = require('../lib/collector')
+const Keys = require('../lib/keys')
 
 test('reads the samples of an install that joins while it runs', async (t) => {
   const net = await createNetwork(t)
@@ -93,6 +94,53 @@ test('ignores bad entries from a member', async (t) => {
   await last
 
   t.alike(values, [{ type: 'sample', firewalled: false, last: true }])
+})
+
+test('keys: create makes a token the collector can use', async (t) => {
+  const blindPeer = crypto.randomBytes(32)
+  const { token, collectorSecretKey } = Keys.create([blindPeer])
+  const fields = Token.decode(token)
+
+  t.alike(fields.blindPeers, [blindPeer])
+  t.is(fields.referrer.byteLength, 32)
+
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const referrer = store.get({ key: fields.referrer })
+  await t.execution(referrer.ready(), 'referrer opens as a core')
+  await referrer.close()
+
+  const keyPair = { publicKey: fields.collectorPublicKey, secretKey: collectorSecretKey }
+  const sealed = entry.seal({ type: 'sample' }, fields.referrer, fields.collectorPublicKey)
+  t.alike(entry.unseal(sealed, fields.referrer, keyPair), { type: 'sample' }, 'key pair matches')
+})
+
+test('keys: save and load', async (t) => {
+  const dir = await tmp(t)
+  const keys = Keys.create([crypto.randomBytes(32)])
+
+  Keys.save(dir, keys)
+
+  t.alike(Keys.load(dir), keys)
+})
+
+test('keys: save never overwrites keys', async (t) => {
+  const dir = await tmp(t)
+  const keys = Keys.create([crypto.randomBytes(32)])
+  Keys.save(dir, keys)
+
+  t.exception(() => Keys.save(dir, Keys.create([crypto.randomBytes(32)])), /already has keys/)
+  t.alike(Keys.load(dir), keys, 'old keys kept')
+})
+
+test('keys: load without keys says to run --init', async (t) => {
+  const dir = await tmp(t)
+
+  t.exception(() => Keys.load(dir), /--init/)
+})
+
+test('keys: create needs a blind peer', (t) => {
+  t.exception(() => Keys.create([]), /blind peer/)
 })
 
 async function createNetwork(t) {

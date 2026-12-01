@@ -1,5 +1,3 @@
-// https://github.com/holepunchto/hello-pear-worker v1.2.0
-
 const PearRuntime = require('pear-runtime') // pear-runtime on desktop; pear-mobile on mobile
 const Hyperswarm = require('hyperswarm')
 const Corestore = require('corestore')
@@ -8,6 +6,9 @@ const FramedStream = require('framed-stream')
 const path = require('bare-path')
 const dir = require('bare-storage')
 const { isBareKit } = require('which-runtime')
+const IdEnc = require('hypercore-id-encoding')
+const Collector = require('../lib/collector')
+const Keys = require('../lib/keys')
 
 // mobile doesn't have the executable path (argv[0])
 // and the worker entry path (argv[1]) in the workers argv‘s
@@ -23,9 +24,11 @@ const updaterConfig = {
   app: argv(5) // argv[5] is undefined in mobile
 }
 
+const bootstrap = argv(6) ? argv(6).split(',') : undefined
+
 const pipe = new FramedStream(Bare.IPC)
 const store = new Corestore(path.join(updaterConfig.dir, 'pear-runtime', 'corestore'))
-const swarm = new Hyperswarm()
+const swarm = new Hyperswarm({ bootstrap })
 const pear = new PearRuntime({ ...updaterConfig, swarm, store })
 
 pear.updater.on('error', (err) => pipe.write('updater-error ' + err.message))
@@ -48,7 +51,22 @@ pear.updater.on('updating', () => pipe.write('updating'))
 pear.updater.on('updated', () => pipe.write('updated'))
 pear.on('minver-required', () => pipe.write('minver-required')) // for mobile store update notification
 
+const { token, collectorSecretKey } = Keys.load(updaterConfig.dir)
+const collector = new Collector(store.namespace('collector'), {
+  dht: swarm.dht,
+  token,
+  collectorSecretKey
+})
+
+collector.on('accept', (key) => pipe.write('accepted ' + IdEnc.encode(key)))
+collector.on('reject', (key) => pipe.write('rejected ' + IdEnc.encode(key)))
+collector.on('sample', (key, sample) => {
+  pipe.write(`${IdEnc.encode(key)} firewalled=${sample.firewalled}`)
+})
+collector.ready().catch((err) => pipe.write('collector-error ' + err.message))
+
 goodbye(async () => {
+  await collector.close()
   await swarm.destroy()
   await pear.close()
   await store.close()
@@ -70,4 +88,4 @@ pipe.on('data', async (data) => {
   }
 })
 
-pipe.write('Hello from worker')
+pipe.write('Collector started, waiting for installs')
