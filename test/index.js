@@ -1,5 +1,190 @@
-const { test } = require('brittle')
+const test = require('brittle')
+const tmp = require('test-tmp')
+const b4a = require('b4a')
+const crypto = require('hypercore-crypto')
+const BlindPeer = require('blind-peer')
+const BlindPeering = require('blind-peering')
+const Corestore = require('corestore')
+const DHT = require('hyperdht')
+const createTestnet = require('hyperdht/testnet')
+const entry = require('pear-metrics/lib/entry')
+const Token = require('pear-metrics/lib/token')
+const Collector = require('../lib/collector')
 
-test('REMOVE ME', (t) => {
-  t.pass()
+test('reads the samples of an install that joins while it runs', async (t) => {
+  const net = await createNetwork(t)
+  const collector = await startCollector(t, net)
+  const install = await createInstall(t, net)
+
+  const sample = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
+  await install.join()
+  await install.sample({ firewalled: true })
+  await install.send()
+
+  const [, value] = await sample
+  t.alike(value, { type: 'sample', firewalled: true })
 })
+
+test('reads the samples of an install that sent before it started', async (t) => {
+  const net = await createNetwork(t)
+  const install = await createInstall(t, net)
+  await install.join()
+  await install.sample({ firewalled: false })
+  await install.send()
+
+  const collector = await startCollector(t, net, { ready: false })
+  const sample = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
+  await collector.ready()
+
+  const [, value] = await sample
+  t.is(value.firewalled, false)
+})
+
+test('rejects an install without a valid proof, and reads no further', async (t) => {
+  const net = await createNetwork(t)
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const collector = await startCollector(t, net, { store })
+  const member = await createInstall(t, net)
+  await member.join()
+
+  const cases = [
+    ['wrong secret', (install) => install.join(crypto.randomBytes(32))],
+    ['unreadable first entry', (install) => install.core.append(b4a.from('null'))],
+    ['join entry of another log', async (install) => install.core.append(await member.core.get(0))]
+  ]
+
+  for (const [name, writeFirst] of cases) {
+    const install = await createInstall(t, net)
+    await writeFirst(install)
+    await install.sample({ firewalled: true })
+
+    const rejected = waitFor(collector, 'reject', (key) => b4a.equals(key, install.key))
+    await install.send()
+    await rejected
+
+    const core = store.get({ key: install.key })
+    await core.ready()
+    t.absent(await core.has(1), `${name}: rejected, later entries not downloaded`)
+    await core.close()
+  }
+})
+
+test('ignores bad entries from a member', async (t) => {
+  const net = await createNetwork(t)
+  const collector = await startCollector(t, net)
+  const other = await createInstall(t, net)
+  await other.join()
+  await other.sample({ firewalled: true })
+
+  const install = await createInstall(t, net)
+  await install.join()
+  await install.core.append(await other.core.get(1)) // a real sample of another install
+  await install.core.append(b4a.from('not sealed'))
+  await install.core.append(install.seal({ type: 'unknown' }))
+  await install.sample({ firewalled: false, last: true })
+
+  const values = []
+  collector.on('sample', (key, value) => {
+    if (b4a.equals(key, install.key)) values.push(value)
+  })
+  const last = waitFor(collector, 'sample', (key, value) => value.last === true)
+  await install.send()
+  await last
+
+  t.alike(values, [{ type: 'sample', firewalled: false, last: true }])
+})
+
+async function createNetwork(t) {
+  const testnet = await createTestnet(3)
+  const blindPeer = new BlindPeer(await tmp(t), { bootstrap: testnet.bootstrap })
+  await blindPeer.listen()
+
+  const collectorKeyPair = crypto.encryptionKeyPair()
+  const fields = {
+    referrer: crypto.keyPair().publicKey,
+    appSecret: crypto.randomBytes(32),
+    collectorPublicKey: collectorKeyPair.publicKey,
+    blindPeers: [blindPeer.publicKey]
+  }
+
+  t.teardown(
+    async () => {
+      await blindPeer.close()
+      await testnet.destroy()
+    },
+    { order: 1 }
+  )
+
+  return { bootstrap: testnet.bootstrap, fields, token: Token.encode(fields), collectorKeyPair }
+}
+
+async function startCollector(t, net, { store = null, ready = true } = {}) {
+  if (store === null) {
+    store = new Corestore(await tmp(t))
+    t.teardown(() => store.close())
+  }
+
+  const dht = new DHT({ bootstrap: net.bootstrap })
+  const collector = new Collector(store, {
+    dht,
+    token: net.token,
+    collectorSecretKey: net.collectorKeyPair.secretKey
+  })
+
+  t.teardown(
+    async () => {
+      await collector.close()
+      await dht.destroy()
+    },
+    { order: -1 }
+  )
+
+  if (ready) await collector.ready()
+  return collector
+}
+
+// An install as pear-metrics will write it, sent to the blind peer by hand
+async function createInstall(t, net) {
+  const { referrer, appSecret, collectorPublicKey, blindPeers } = net.fields
+  const store = new Corestore(await tmp(t))
+  const core = store.get({ name: 'metrics' })
+  await core.ready()
+
+  const dht = new DHT({ bootstrap: net.bootstrap })
+  const blind = new BlindPeering(dht, store, { blindPeers: blindPeers.map((key) => ({ key })) })
+
+  t.teardown(async () => {
+    await blind.close()
+    await dht.destroy()
+    await store.close()
+  })
+
+  const seal = (value) => entry.seal(value, core.key, collectorPublicKey)
+
+  return {
+    core,
+    key: core.key,
+    seal,
+    join(secret = appSecret) {
+      const proof = entry.createProof(crypto.keyPair(secret), referrer, core.key)
+      return core.append(seal({ type: 'join', proof }))
+    },
+    sample(value) {
+      return core.append(seal({ type: 'sample', ...value }))
+    },
+    send() {
+      return blind.addCore(core, { target: referrer, referrer })
+    }
+  }
+}
+
+function waitFor(emitter, event, match) {
+  return new Promise((resolve) => {
+    emitter.on(event, function onevent(...args) {
+      if (!match(...args)) return
+      emitter.off(event, onevent)
+      resolve(args)
+    })
+  })
+}
