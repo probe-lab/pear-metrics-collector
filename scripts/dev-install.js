@@ -45,8 +45,8 @@ async function main() {
   let firewalled = true
   const timer = setInterval(async () => {
     firewalled = !firewalled
-    await append({ type: 'sample', time: Date.now(), firewalled })
-    console.log(`sent firewalled=${firewalled}`)
+    await append({ type: 'sample', time: Date.now(), dht: { app: { firewalled } } })
+    console.log(`sent app.firewalled=${firewalled}`)
   }, INTERVAL)
 
   goodbye(async () => {

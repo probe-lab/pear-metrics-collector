@@ -61,7 +61,11 @@ const collector = new Collector(store.namespace('collector'), {
 collector.on('accept', (key) => pipe.write('accepted ' + IdEnc.encode(key)))
 collector.on('reject', (key) => pipe.write('rejected ' + IdEnc.encode(key)))
 collector.on('sample', (key, sample) => {
-  pipe.write(`${IdEnc.encode(key)} firewalled=${sample.firewalled}`)
+  // One firewalled flag per DHT node of the install
+  const nodes = Object.entries(sample.dht || {}).map(
+    ([name, node]) => `${name}.firewalled=${node.firewalled}`
+  )
+  pipe.write(`${IdEnc.encode(key)} ${nodes.join(' ')}`)
 })
 collector.ready().catch((err) => pipe.write('collector-error ' + err.message))
 

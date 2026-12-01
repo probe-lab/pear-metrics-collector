@@ -4,7 +4,7 @@
 
 A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. It is the only writer of the app's metrics database. The install side is [pear-metrics].
 
-This package is in early development. It finds installs, checks that they joined with the app secret, and prints each sample's `firewalled` value. It does not save samples or build the database yet. It is built on the [hello-pear-bare] template:
+This package is in early development. It finds installs, checks that they joined with the app secret, and prints the `firewalled` flag of each DHT node in each sample. It does not save samples or build the database yet. It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -50,7 +50,7 @@ It prints one line per install and per sample:
 
 ```
 accepted <log key>
-<log key> firewalled=true
+<log key> game.firewalled=true updater.firewalled=true
 ```
 
 ### Try it locally
