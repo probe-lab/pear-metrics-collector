@@ -9,10 +9,12 @@ const Corestore = require('corestore')
 const DHT = require('hyperdht')
 const Hyperbee = require('hyperbee2')
 const createTestnet = require('hyperdht/testnet')
+const z32 = require('z32')
 const entry = require('pear-metrics/lib/entry')
 const Token = require('pear-metrics/lib/token')
 const Collector = require('../lib/collector')
 const Keys = require('../lib/keys')
+const ReadToken = require('../lib/read-token')
 const repl = require('../lib/repl')
 const types = require('../lib/types')
 
@@ -609,6 +611,72 @@ test('keys: create needs a blind peer', (t) => {
   t.exception(() => Keys.create([]), /blind peer/)
 })
 
+test('read token: decodes to what was encoded', (t) => {
+  for (const count of [0, 1, 3]) {
+    const fields = readTokenFields(count)
+
+    t.alike(ReadToken.decode(ReadToken.encode(fields)), fields, `${count} blind peers`)
+  }
+})
+
+test('read token: the format does not change by accident', (t) => {
+  const fields = {
+    key: b4a.alloc(32, 1),
+    encryptionKey: b4a.alloc(32, 2),
+    blindPeers: [b4a.alloc(32, 3)]
+  }
+
+  // type 114, version 1, the two keys, one blind peer: 99 bytes. Made by hand,
+  // not with encode
+  const literal =
+    'qeyonyebyryonyebyryonyebyryonyebyryonyebyryonyebyryonyenyebyryonyebyryonyebyryonyebyryonyebyryonyebyryonyeyogyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogya'
+
+  t.is(ReadToken.encode(fields), literal)
+  t.alike(ReadToken.decode(literal), fields)
+})
+
+test('read token: is not an app token, and the other way around', (t) => {
+  const { token } = Keys.create([crypto.randomBytes(32)])
+
+  t.exception(() => ReadToken.decode(token), /invalid token: not a read token/)
+  t.exception(
+    () => Token.decode(ReadToken.encode(readTokenFields(1))),
+    /invalid token: unknown version/
+  )
+})
+
+test('read token: rejects bad input', (t) => {
+  const good = ReadToken.encode(readTokenFields(2))
+  const bytes = z32.decode(good)
+
+  const cases = [
+    ['bytes, not a string', bytes, /invalid token: not a string/],
+    ['nothing', undefined, /invalid token: not a string/],
+    ['empty', '', /invalid token/],
+    ['not z32', '!' + good.slice(1), /invalid token/],
+    ['too short', z32.encode(bytes.subarray(0, bytes.byteLength - 1)), /invalid token/],
+    ['no blind peer list', z32.encode(bytes.subarray(0, 66)), /invalid token/],
+    ['extra bytes', z32.encode(b4a.concat([bytes, b4a.alloc(1)])), /invalid token: extra bytes/],
+    [
+      'unknown version',
+      z32.encode(b4a.concat([b4a.from([114, 2]), bytes.subarray(2)])),
+      /invalid token: unknown version/
+    ]
+  ]
+
+  for (const [name, input, error] of cases) {
+    t.exception(() => ReadToken.decode(input), error, name)
+  }
+})
+
+test('read token: encode refuses keys of the wrong size', (t) => {
+  const fields = readTokenFields(1)
+
+  t.exception(() => ReadToken.encode({ ...fields, key: b4a.alloc(31) }))
+  t.exception(() => ReadToken.encode({ ...fields, encryptionKey: b4a.alloc(64) }))
+  t.exception(() => ReadToken.encode({ ...fields, blindPeers: [b4a.alloc(33)] }))
+})
+
 test('repl: ls and cat', async (t) => {
   const bee = await createBee(t, {
     'inst/aaa/info': { accepted: 1 },
@@ -712,6 +780,14 @@ test('a removed install comes back with its next sample', async (t) => {
   t.ok(saved.accepted <= Date.now(), 'has an accepted time again')
   t.is(saved.latest.value.n, 2)
 })
+
+function readTokenFields(count) {
+  return {
+    key: crypto.randomBytes(32),
+    encryptionKey: crypto.randomBytes(32),
+    blindPeers: Array.from({ length: count }, () => crypto.randomBytes(32))
+  }
+}
 
 // The DHT requests of one node, as running totals
 function requests(responses, timeouts) {
