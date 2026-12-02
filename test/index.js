@@ -67,6 +67,7 @@ test('rejects an install without a valid proof, and reads no further', async (t)
     const core = store.get({ key: install.key })
     await core.ready()
     t.absent(await core.has(1), `${name}: rejected, later entries not downloaded`)
+    t.is(await collector.install(install.key), null, `${name}: not saved`)
     await core.close()
   }
 })
@@ -94,6 +95,45 @@ test('ignores bad entries from a member', async (t) => {
   await last
 
   t.alike(values, [{ type: 'sample', firewalled: false, last: true }])
+})
+
+test('saves an accepted install and its latest sample', async (t) => {
+  const net = await createNetwork(t)
+  const collector = await startCollector(t, net)
+  const install = await createInstall(t, net)
+
+  t.is(await collector.install(install.key), null, 'unknown before it joins')
+
+  const second = waitFor(collector, 'sample', (key, value) => value.n === 2)
+  await install.join()
+  await install.sample({ n: 1 })
+  await install.sample({ n: 2 })
+  await install.send()
+  await second
+
+  const saved = await collector.install(install.key)
+  t.ok(saved.accepted <= Date.now(), 'accepted time')
+  t.alike(saved.latest, { index: 2, value: { type: 'sample', n: 2 } })
+})
+
+test('keeps the saved installs after a restart', async (t) => {
+  const net = await createNetwork(t)
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+
+  const first = await startCollector(t, net, { store })
+  const install = await createInstall(t, net)
+  const sample = waitFor(first, 'sample', (key) => b4a.equals(key, install.key))
+  await install.join()
+  await install.sample({ n: 1 })
+  await install.send()
+  await sample
+  const saved = await first.install(install.key)
+  await first.close()
+
+  const second = await startCollector(t, net, { store })
+
+  t.alike(await second.install(install.key), saved)
 })
 
 test('keys: create makes a token the collector can use', async (t) => {
