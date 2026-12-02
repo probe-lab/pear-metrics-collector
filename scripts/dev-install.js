@@ -49,6 +49,7 @@ async function main() {
   const timer = setInterval(async () => {
     firewalled = !firewalled
     responses += 10
+    const natType = firewalled ? 'consistent' : 'open'
     await append({
       type: 'sample',
       time: Date.now(),
@@ -56,7 +57,7 @@ async function main() {
       version: '1.0.0',
       platform,
       process: 'worker',
-      dht: { app: { firewalled, requests: { responses, timeouts: 0 } } }
+      dht: { app: { firewalled, natType, requests: { responses, timeouts: 0 } } }
     })
     console.log(`sent app.firewalled=${firewalled}`)
   }, INTERVAL)

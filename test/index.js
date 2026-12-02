@@ -211,6 +211,22 @@ test('totals: an install counts once, with its last sample', async (t) => {
   t.alike(await total(collector), { installs: 1, dht: { game: { installs: 1, firewalled: 0 } } })
 })
 
+test('totals: a state counts installs per value, with their last sample', async (t) => {
+  const { collector, send } = await startTotals(t, 3)
+  const natType = (value) => sample({}, { dht: { game: { natType: value } } })
+
+  await send(0, natType('unknown'))
+  await send(0, natType('random'))
+  await send(1, natType('random'))
+  await send(2, natType('open'))
+  await collector.summarize()
+
+  t.alike(await total(collector), {
+    installs: 3,
+    dht: { game: { installs: 3, natType: { open: 1, consistent: 0, random: 2, unknown: 0 } } }
+  })
+})
+
 test('totals: counters are added up over installs', async (t) => {
   const { collector, send } = await startTotals(t, 2)
   const counters = (client, server, random) => ({
@@ -384,6 +400,10 @@ test('totals: skips samples with bad input', async (t) => {
     { ...good, dht: { game: { requests: { timeouts: '1' } } } },
     { ...good, dht: { game: { requests: { timeouts: 1e300 } } } },
     { ...good, dht: { game: { requests: 1 } } },
+    { ...good, dht: { game: { natType: 'my own text' } } },
+    { ...good, dht: { game: { natType: 'toString' } } },
+    { ...good, dht: { game: { natType: ['open'] } } },
+    { ...good, dht: { game: { natType: null } } },
     { ...good, swarms: { game: { connects: { client: null } } } },
     { ...good, swarms: { 'a/b': {} } }
   ]

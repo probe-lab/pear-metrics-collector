@@ -87,6 +87,7 @@ The path is `agg/<version>/<platform>/<process>/<start of the 5 minutes>`. Each 
 | --------- | ------------------------------ | ---------------------------------- |
 | `counter` | connections, punches, requests | how often it happened in 5 minutes |
 | `flag`    | firewalled                     | installs that last said yes        |
+| `state`   | NAT type                       | installs that last had each value  |
 
 An install counts once. Do not add up installs over several paths: an install can be in more than one, such as after an update.
 
