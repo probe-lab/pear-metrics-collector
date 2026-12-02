@@ -53,6 +53,8 @@ accepted <log key>
 sample <log key>
 ```
 
+If a sample does not count in the totals, a line with the reason follows it, such as `skipped <log key>: no valid start`. An install with an older version of pear-metrics is the usual cause.
+
 In a terminal, you can type commands while it runs:
 
 ```

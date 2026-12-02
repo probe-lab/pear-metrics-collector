@@ -62,6 +62,7 @@ const collector = new Collector(store.namespace('collector'), {
 collector.on('accept', (key) => pipe.write('accepted ' + IdEnc.encode(key)))
 collector.on('reject', (key) => pipe.write('rejected ' + IdEnc.encode(key)))
 collector.on('sample', (key) => pipe.write('sample ' + IdEnc.encode(key)))
+collector.on('skip', (key, reason) => pipe.write(`skipped ${IdEnc.encode(key)}: ${reason}`))
 collector.ready().catch((err) => pipe.write('collector-error ' + err.message))
 
 goodbye(async () => {

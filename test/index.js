@@ -468,6 +468,36 @@ test('totals: skips samples with bad input', async (t) => {
   })
 })
 
+test('totals: says why a sample does not count', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const good = sample({ game: true }, { dht: { game: { requests: { timeouts: 5 } } } })
+  const reasons = []
+  collector.on('skip', (key, reason) => reasons.push(reason))
+
+  await send(0, good)
+  await send(0, { ...good, time: null })
+  await send(0, { ...good, start: undefined })
+  await send(0, { ...good, version: 'a\x1b[2J' })
+  await send(0, { ...good, platform: undefined })
+  await send(0, { ...good, process: undefined })
+  await send(0, { ...good, dht: { game: { firewalled: 'yes' } } })
+  await send(0, { ...good, dht: { game: { requests: { timeouts: 4 } } } })
+  await send(0, { ...good, time: Date.now() - 25 * HOUR })
+  await send(0, { ...good, time: Date.now() + HOUR })
+
+  t.alike(reasons, [
+    'no valid time',
+    'no valid start',
+    'no valid version',
+    'no valid platform',
+    'no valid process',
+    'a metric is not valid',
+    'a counter dropped',
+    'too old or too far ahead',
+    'too old or too far ahead'
+  ])
+})
+
 test('totals: samples from before a restart are counted after it', async (t) => {
   const store = new Corestore(await tmp(t))
   t.teardown(() => store.close())
