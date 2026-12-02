@@ -4,7 +4,7 @@
 
 A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. It is the only writer of the app's metrics database. The install side is [pear-metrics].
 
-This package is in early development. It finds installs, checks that they joined with the app secret, saves the last sample of each install, and counts installs and firewalled DHT nodes per 5 minutes. It does not build a shared database yet. It is built on the [hello-pear-bare] template:
+This package is in early development. It finds installs, checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It does not build a shared database yet. It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -72,20 +72,31 @@ The collector counts totals per 5 minutes, in UTC:
 {
   "installs": 2,
   "dht": {
-    "game": { "installs": 2, "firewalled": 1 }
+    "game": {
+      "installs": 2,
+      "firewalled": 1,
+      "requests": { "responses": 118, "timeouts": 3 }
+    }
   }
 }
 ```
 
-The path is `agg/<version>/<platform>/<process>/<start of the 5 minutes>`. An install counts once, with its last sample in the 5 minutes. Do not add up installs over several paths: an install can be in more than one, such as after an update.
+The path is `agg/<version>/<platform>/<process>/<start of the 5 minutes>`. Each metric has a type (see `lib/metrics.js`):
+
+| Type      | Example                        | Total                              |
+| --------- | ------------------------------ | ---------------------------------- |
+| `counter` | connections, punches, requests | how often it happened in 5 minutes |
+| `flag`    | firewalled                     | installs that last said yes        |
+
+An install counts once. Do not add up installs over several paths: an install can be in more than one, such as after an update.
 
 The totals come from three kinds of rows:
 
-1. `notes/<start>/<group>/<log key>`: what the install's last sample in those 5 minutes says. A newer sample replaces it. A group is `<version>/<platform>/<process>`.
-2. `dirty/<start>/<group>`: a mark that this total has new notes. It is written together with the note, so it survives a restart.
-3. `agg/<group>/<start>`: the total. Once a minute, the collector counts all notes of each marked total again, then removes the mark.
+1. `samples/<start>/<group>/<log key>/<entry>`: what one sample adds. Counters in a sample are running totals, so this is the difference to the install's sample before it. After an app restart, counters begin at 0 again. A group is `<version>/<platform>/<process>`.
+2. `dirty/<start>/<group>`: a mark that this total has new rows. It is written together with the row, so it survives a restart.
+3. `agg/<group>/<start>`: the total. Once a minute, the collector adds up all rows of each marked total again, then removes the mark.
 
-Because a total is always counted from its notes, a sample that is read twice counts once, and a late sample corrects the total. Samples more than 24 hours late are not counted, so older notes are removed. This does not free disk space, because the database only grows.
+A row depends only on the install's log, so a sample that is read twice makes the same row again. If a sample is bad, the next one makes up for it. A late sample corrects the total. Samples more than 24 hours late are not counted, so older rows are removed. This does not free disk space, because the database only grows.
 
 ### Try it locally
 

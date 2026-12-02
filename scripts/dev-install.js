@@ -43,16 +43,20 @@ async function main() {
 
   console.log(`Install log: ${IdEnc.encode(log.key)}`)
 
+  const start = Date.now()
   let firewalled = true
+  let responses = 0
   const timer = setInterval(async () => {
     firewalled = !firewalled
+    responses += 10
     await append({
       type: 'sample',
       time: Date.now(),
+      start,
       version: '1.0.0',
       platform,
       process: 'worker',
-      dht: { app: { firewalled } }
+      dht: { app: { firewalled, requests: { responses, timeouts: 0 } } }
     })
     console.log(`sent app.firewalled=${firewalled}`)
   }, INTERVAL)
