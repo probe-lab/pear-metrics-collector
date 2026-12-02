@@ -12,7 +12,6 @@ const createTestnet = require('hyperdht/testnet')
 const entry = require('pear-metrics/lib/entry')
 const Token = require('pear-metrics/lib/token')
 const Collector = require('../lib/collector')
-const format = require('../lib/format')
 const Keys = require('../lib/keys')
 const repl = require('../lib/repl')
 
@@ -226,27 +225,6 @@ test('keys: create needs a blind peer', (t) => {
   t.exception(() => Keys.create([]), /blind peer/)
 })
 
-test('format: firewalled flag per DHT node', (t) => {
-  const dht = { game: { firewalled: true }, updater: { firewalled: false } }
-
-  t.is(format.firewalled({ dht }), 'game.firewalled=true updater.firewalled=false')
-})
-
-test('format: odd samples from an install never throw', (t) => {
-  const odd = [null, 1, 'abc', [], {}, { dht: null }, { dht: 'abc' }, { dht: { app: null } }]
-
-  for (const value of odd) t.execution(() => format.firewalled(value), JSON.stringify(value))
-  t.is(format.firewalled({ dht: { app: null } }), 'app.firewalled=unknown')
-  t.is(format.firewalled({ dht: { app: { firewalled: 'yes' } } }), 'app.firewalled=unknown')
-})
-
-test('format: no terminal control characters from an install', (t) => {
-  const dht = { 'a\x1b[2J\x9b1m\n': { firewalled: true } }
-
-  t.is(format.firewalled({ dht }), 'a[2J1m.firewalled=true')
-  t.absent(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(format.json({ x: '\x1b\x7f\x9b' })), 'json')
-})
-
 test('repl: ls and cat', async (t) => {
   const bee = await createBee(t, {
     'inst/aaa/info': { accepted: 1 },
@@ -286,6 +264,12 @@ test('repl: reads what the collector saved', async (t) => {
   const id = IdEnc.encode(install.key)
   t.is(await repl.run(collector.installs, 'ls inst/'), id + '/')
   t.ok((await repl.run(collector.installs, `cat inst/${id}/latest`)).includes('firewalled'))
+})
+
+test('repl: cat prints no control characters from an install', async (t) => {
+  const bee = await createBee(t, { 'inst/aaa/latest': { value: 'a\x1b[2J\x7f\x9b1mb' } })
+
+  t.is(await repl.run(bee, 'cat inst/aaa/latest'), '{\n  "value": "a\\u001b[2J1mb"\n}')
 })
 
 test('repl: rm', async (t) => {

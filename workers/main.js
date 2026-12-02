@@ -8,7 +8,6 @@ const dir = require('bare-storage')
 const { isBareKit } = require('which-runtime')
 const IdEnc = require('hypercore-id-encoding')
 const Collector = require('../lib/collector')
-const format = require('../lib/format')
 const Keys = require('../lib/keys')
 const repl = require('../lib/repl')
 
@@ -62,9 +61,7 @@ const collector = new Collector(store.namespace('collector'), {
 
 collector.on('accept', (key) => pipe.write('accepted ' + IdEnc.encode(key)))
 collector.on('reject', (key) => pipe.write('rejected ' + IdEnc.encode(key)))
-collector.on('sample', (key, sample) => {
-  pipe.write(`${IdEnc.encode(key)} ${format.firewalled(sample)}`)
-})
+collector.on('sample', (key) => pipe.write('sample ' + IdEnc.encode(key)))
 collector.ready().catch((err) => pipe.write('collector-error ' + err.message))
 
 goodbye(async () => {
