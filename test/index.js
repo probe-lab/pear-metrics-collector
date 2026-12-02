@@ -136,6 +136,45 @@ test('keeps the saved installs after a restart', async (t) => {
   t.alike(await second.install(install.key), saved)
 })
 
+test('after a restart, goes on with every saved install from its last sample', async (t) => {
+  const net = await createNetwork(t)
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const installs = await createInstalls(t, net, 33) // the blind peer lists 32 on connect
+
+  const first = await startCollector(t, net, { store })
+  const firstSamples = Promise.all(
+    installs.map((install) => waitFor(first, 'sample', (key) => b4a.equals(key, install.key)))
+  )
+  for (const install of installs) {
+    await install.sample({ n: 1 })
+    await install.send()
+  }
+  await firstSamples
+  await first.close()
+
+  // While the collector is down
+  for (const install of installs) await install.sample({ n: 2 })
+  const held = await Promise.all(installs.map((install) => net.held(install.key, 3)))
+  t.ok(held.every(Boolean), 'the blind peer holds the new samples')
+
+  const second = await startCollector(t, net, { store, ready: false })
+  const seen = []
+  let accepts = 0
+  second.on('sample', (key, value) => seen.push(value.n))
+  second.on('accept', () => accepts++)
+  await second.ready()
+
+  const news = () => seen.filter((n) => n === 2).length
+  t.ok(await waitUntil(() => news() >= installs.length), `every install goes on (${news()})`)
+  t.alike(
+    seen.filter((n) => n !== 2),
+    [],
+    'no sample read twice'
+  )
+  t.is(accepts, 0, 'saved installs are not checked again')
+})
+
 test('keys: create makes a token the collector can use', async (t) => {
   const blindPeer = crypto.randomBytes(32)
   const { token, collectorSecretKey } = Keys.create([blindPeer])
@@ -204,7 +243,22 @@ async function createNetwork(t) {
     { order: 1 }
   )
 
-  return { bootstrap: testnet.bootstrap, fields, token: Token.encode(fields), collectorKeyPair }
+  // True once the blind peer holds the first `length` entries of a log
+  async function held(key, length) {
+    const core = blindPeer.store.get({ key })
+    await core.ready()
+    const ok = await waitUntil(() => core.contiguousLength >= length)
+    await core.close()
+    return ok
+  }
+
+  return {
+    bootstrap: testnet.bootstrap,
+    fields,
+    token: Token.encode(fields),
+    collectorKeyPair,
+    held
+  }
 }
 
 async function startCollector(t, net, { store = null, ready = true } = {}) {
@@ -265,6 +319,47 @@ async function createInstall(t, net) {
       return blind.addCore(core, { target: referrer, referrer })
     }
   }
+}
+
+// Many joined installs that share one store and one connection to the blind peer
+async function createInstalls(t, net, count) {
+  const { referrer, appSecret, collectorPublicKey, blindPeers } = net.fields
+  const store = new Corestore(await tmp(t))
+  const dht = new DHT({ bootstrap: net.bootstrap })
+  const blind = new BlindPeering(dht, store, { blindPeers: blindPeers.map((key) => ({ key })) })
+
+  t.teardown(async () => {
+    await blind.close()
+    await dht.destroy()
+    await store.close()
+  })
+
+  const installs = []
+  for (let i = 0; i < count; i++) {
+    const core = store.get({ name: 'metrics-' + i })
+    await core.ready()
+
+    const seal = (value) => entry.seal(value, core.key, collectorPublicKey)
+    const proof = entry.createProof(crypto.keyPair(appSecret), referrer, core.key)
+    await core.append(seal({ type: 'join', proof }))
+
+    installs.push({
+      key: core.key,
+      sample: (value) => core.append(seal({ type: 'sample', ...value })),
+      send: () => blind.addCore(core, { target: referrer, referrer })
+    })
+  }
+
+  return installs
+}
+
+async function waitUntil(fn, ms = 20000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (await fn()) return true
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  return false
 }
 
 function waitFor(emitter, event, match) {
