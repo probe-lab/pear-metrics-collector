@@ -10,6 +10,7 @@ const createTestnet = require('hyperdht/testnet')
 const entry = require('pear-metrics/lib/entry')
 const Token = require('pear-metrics/lib/token')
 const Collector = require('../lib/collector')
+const format = require('../lib/format')
 const Keys = require('../lib/keys')
 
 test('reads the samples of an install that joins while it runs', async (t) => {
@@ -220,6 +221,27 @@ test('keys: load without keys says to run --init', async (t) => {
 
 test('keys: create needs a blind peer', (t) => {
   t.exception(() => Keys.create([]), /blind peer/)
+})
+
+test('format: firewalled flag per DHT node', (t) => {
+  const dht = { game: { firewalled: true }, updater: { firewalled: false } }
+
+  t.is(format.firewalled({ dht }), 'game.firewalled=true updater.firewalled=false')
+})
+
+test('format: odd samples from an install never throw', (t) => {
+  const odd = [null, 1, 'abc', [], {}, { dht: null }, { dht: 'abc' }, { dht: { app: null } }]
+
+  for (const value of odd) t.execution(() => format.firewalled(value), JSON.stringify(value))
+  t.is(format.firewalled({ dht: { app: null } }), 'app.firewalled=unknown')
+  t.is(format.firewalled({ dht: { app: { firewalled: 'yes' } } }), 'app.firewalled=unknown')
+})
+
+test('format: no terminal control characters from an install', (t) => {
+  const dht = { 'a\x1b[2J\x9b1m\n': { firewalled: true } }
+
+  t.is(format.firewalled({ dht }), 'a[2J1m.firewalled=true')
+  t.absent(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(format.json({ x: '\x1b\x7f\x9b' })), 'json')
 })
 
 async function createNetwork(t) {

@@ -8,6 +8,7 @@ const dir = require('bare-storage')
 const { isBareKit } = require('which-runtime')
 const IdEnc = require('hypercore-id-encoding')
 const Collector = require('../lib/collector')
+const format = require('../lib/format')
 const Keys = require('../lib/keys')
 
 // mobile doesn't have the executable path (argv[0])
@@ -61,11 +62,7 @@ const collector = new Collector(store.namespace('collector'), {
 collector.on('accept', (key) => pipe.write('accepted ' + IdEnc.encode(key)))
 collector.on('reject', (key) => pipe.write('rejected ' + IdEnc.encode(key)))
 collector.on('sample', (key, sample) => {
-  // One firewalled flag per DHT node of the install
-  const nodes = Object.entries(sample.dht || {}).map(
-    ([name, node]) => `${name}.firewalled=${node.firewalled}`
-  )
-  pipe.write(`${IdEnc.encode(key)} ${nodes.join(' ')}`)
+  pipe.write(`${IdEnc.encode(key)} ${format.firewalled(sample)}`)
 })
 collector.ready().catch((err) => pipe.write('collector-error ' + err.message))
 
