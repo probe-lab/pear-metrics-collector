@@ -22,6 +22,7 @@
     "dev:install": "bare scripts/dev-install.js"
   },
   "dependencies": {
+    "autobee": "2.16.0",
     "b4a": "^1.9.0",
     "bare-fs": "^4.8.8",
     "bare-os": "^3.9.4",

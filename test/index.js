@@ -1,5 +1,6 @@
 const test = require('brittle')
 const tmp = require('test-tmp')
+const Autobee = require('autobee')
 const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
 const IdEnc = require('hypercore-id-encoding')
@@ -16,6 +17,7 @@ const Collector = require('../lib/collector')
 const Keys = require('../lib/keys')
 const ReadToken = require('../lib/read-token')
 const repl = require('../lib/repl')
+const Shared = require('../lib/shared')
 const types = require('../lib/types')
 
 const MINUTE = 60_000
@@ -781,6 +783,208 @@ test('a removed install comes back with its next sample', async (t) => {
   t.is(saved.latest.value.n, 2)
 })
 
+test('shared: reads back what was written', async (t) => {
+  const shared = await createShared(t)
+
+  await shared.write({ put: { 'agg/a/1': { installs: 1 }, 'agg/a/2': { installs: 2 } } })
+  t.alike(await rows(shared), { 'agg/a/1': { installs: 1 }, 'agg/a/2': { installs: 2 } })
+
+  await shared.write({ put: { 'agg/a/1': { installs: 3 } } })
+  t.alike(await rows(shared), { 'agg/a/1': { installs: 3 }, 'agg/a/2': { installs: 2 } }, 'changed')
+
+  await shared.write({ del: ['agg/a/2', 'agg/a/9'] })
+  t.alike(await rows(shared), { 'agg/a/1': { installs: 3 } }, 'deleted')
+
+  await shared.write({ put: { 'agg/a/3': { installs: 4 } }, del: ['agg/a/1'] })
+  t.alike(await rows(shared), { 'agg/a/3': { installs: 4 } }, 'put and deleted in one entry')
+})
+
+test('shared: an entry without a value changes nothing', async (t) => {
+  const shared = await createShared(t)
+  await shared.write({ put: { 'agg/a': 1 } })
+
+  await shared.autobee.append(null) // as an ack does
+
+  await shared.write({ put: { 'agg/b': 2 } })
+  t.alike(await rows(shared), { 'agg/a': 1, 'agg/b': 2 })
+})
+
+test('shared: keeps its keys and rows after a restart', async (t) => {
+  const dir = await tmp(t)
+  const before = new Corestore(dir)
+  const first = await createShared(t, { store: before })
+  const { key, encryptionKey } = first
+  await first.write({ put: { 'agg/a': 1 } })
+  await first.close()
+  t.absent(first.store.closed, 'the store of the caller stays open')
+  await before.close()
+
+  const after = new Corestore(dir)
+  t.teardown(() => after.close())
+  const second = await createShared(t, { store: after })
+
+  t.alike(second.key, key)
+  t.alike(second.encryptionKey, encryptionKey)
+  t.alike(await rows(second), { 'agg/a': 1 })
+
+  await second.write({ put: { 'agg/b': 2 } })
+  t.alike(await rows(second), { 'agg/a': 1, 'agg/b': 2 }, 'can still write')
+})
+
+test('shared: both keys come from the store', async (t) => {
+  const primaryKey = crypto.randomBytes(32)
+  const shared = []
+  for (let i = 0; i < 2; i++) {
+    const store = new Corestore(await tmp(t), { primaryKey, unsafe: true })
+    t.teardown(() => store.close())
+    shared.push(await createShared(t, { store }))
+  }
+
+  t.is(shared[0].encryptionKey.byteLength, 32)
+  t.alike(shared[0].encryptionKey, shared[1].encryptionKey)
+  t.alike(shared[0].key, shared[1].key)
+  t.unlike(shared[0].encryptionKey, (await createShared(t)).encryptionKey, 'another store')
+})
+
+test('shared: a reader gets the rows, also those written later', async (t) => {
+  const collector = await createShared(t)
+  await collector.write({ put: { 'agg/a': 1, 'agg/b': 2 } })
+
+  const reader = await createReader(t, collector)
+  connect(t, collector.autobee, reader.autobee)
+  t.ok(await waitForRows(reader, { 'agg/a': 1, 'agg/b': 2 }))
+
+  await collector.write({ put: { 'agg/a': 3, 'agg/c': 4 } })
+  t.ok(await waitForRows(reader, { 'agg/a': 3, 'agg/b': 2, 'agg/c': 4 }), 'written later')
+
+  await collector.write({ del: ['agg/b'] })
+  t.ok(await waitForRows(reader, { 'agg/a': 3, 'agg/c': 4 }), 'deleted later')
+})
+
+test('shared: a reader that opens late gets everything', async (t) => {
+  const collector = await createShared(t)
+  const expected = {}
+  for (let i = 0; i < 200; i++) {
+    const key = 'agg/' + (i % 80)
+    expected[key] = i
+    await collector.write({ put: { [key]: i } })
+  }
+  await collector.write({ del: ['agg/0'] })
+  delete expected['agg/0']
+
+  const reader = await createReader(t, collector)
+  connect(t, collector.autobee, reader.autobee)
+
+  t.ok(await waitForRows(reader, expected))
+  await collector.write({ put: { 'agg/last': 1 } })
+  t.ok(await waitForRows(reader, { ...expected, 'agg/last': 1 }), 'and what comes after')
+})
+
+test('shared: a reader cannot write', async (t) => {
+  const collector = await createShared(t)
+  await collector.write({ put: { 'agg/a': 1 } })
+  const reader = await createReader(t, collector)
+  connect(t, collector.autobee, reader.autobee)
+  t.ok(await waitForRows(reader, { 'agg/a': 1 }))
+
+  await t.exception(reader.write({ put: { 'agg/a': 2 } }), /a reader cannot write/)
+
+  await collector.write({ put: { 'agg/b': 2 } })
+  t.ok(await waitForRows(reader, { 'agg/a': 1, 'agg/b': 2 }), 'reader still works')
+  t.is(reader.autobee.local.length, 0, 'nothing that could reach the collector')
+  t.alike(await rows(collector), { 'agg/a': 1, 'agg/b': 2 })
+})
+
+test('shared: a reader needs the right encryption key', async (t) => {
+  const collector = await createShared(t)
+  await collector.write({ put: { 'agg/a': 1 } })
+
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  t.exception(() => new Shared(store, { key: collector.key }), /encryption key/)
+
+  const reader = await createShared(t, { key: collector.key, encryptionKey: b4a.alloc(32, 1) })
+  connect(t, collector.autobee, reader.autobee)
+
+  t.ok(await waitUntil(() => holds(reader, collector.autobee.local)), 'has the entry')
+  await reader.autobee.update()
+  t.alike(await rows(reader), {}, 'but cannot read it')
+})
+
+test('shared: a holder of both keys cannot change it', async (t) => {
+  const collector = await createShared(t)
+  const reader = await createReader(t, collector)
+  connect(t, collector.autobee, reader.autobee)
+  const expected = { 'agg/a': 1, 'agg/b': 2 }
+  await collector.write({ put: expected })
+  t.ok(await waitForRows(reader, expected))
+
+  // The strongest position: connected to both, with the defaults of Autobee,
+  // and an apply that lets everything in
+  const attacker = await createAttacker(t, collector)
+  connect(t, attacker, collector.autobee)
+  connect(t, attacker, reader.autobee)
+  t.ok(await waitUntil(async () => (await attacker.view.get(b4a.from('agg/b'))) !== null))
+
+  // Enough entries for Autobee to skip ahead to the attacker's own version of
+  // the rows, which it does from 16
+  for (let i = 0; i < 40; i++) {
+    const entry = { put: { 'agg/a': 666, ['agg/fake' + i]: 666 }, del: ['agg/b'] }
+    await attacker.append(b4a.from(JSON.stringify(entry)), { optimistic: true })
+  }
+  t.is(attacker.local.length, 40)
+  t.ok(await attacker.view.get(b4a.from('agg/fake39')), 'the attacker sees its own rows')
+
+  for (const shared of [collector, reader]) {
+    t.ok(await waitUntil(() => holds(shared, attacker.local)), 'the attack arrived')
+  }
+
+  for (let i = 0; i < 3; i++) {
+    expected['agg/later' + i] = i
+    await collector.write({ put: { ['agg/later' + i]: i } })
+    t.ok(await waitForRows(reader, expected), 'the reader gets new rows, and only those')
+    t.alike(await rows(collector), expected, 'the collector has only its own rows')
+  }
+
+  // Also not recorded, so the attacker cannot make the database grow
+  t.is(collector.autobee.flushes, 4, 'only the entries of the collector were processed')
+  t.is(reader.autobee.flushes, 4)
+})
+
+test('shared: holds no plaintext', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const shared = await createShared(t, { store })
+  await shared.write({ put: { 'agg/marker': 'marker' } })
+  t.absent((await rawBlocks(store, shared.autobee)).includes('marker'))
+
+  // The same check finds it in a database that is not encrypted
+  const plain = new Autobee(store.namespace('plain'), { apply: applyAll })
+  t.teardown(() => plain.close(), { order: -1 })
+  await plain.append(b4a.from(JSON.stringify({ put: { 'agg/marker': 'marker' }, del: [] })))
+  const blocks = await rawBlocks(store, plain)
+  t.ok(blocks.includes('"agg/marker":"marker"'), 'control: in the log')
+  t.ok(blocks.replace('"agg/marker":"marker"', '').includes('marker'), 'control: in the view')
+})
+
+test('shared: repl ls and cat', async (t) => {
+  const collector = await createShared(t)
+  await collector.write({ put: { 'agg/1.0.0/darwin/worker/2026-12-02T10:05': { installs: 1 } } })
+  const reader = await createReader(t, collector)
+  connect(t, collector.autobee, reader.autobee)
+  t.ok(await waitUntil(async () => Object.keys(await rows(reader)).length === 1))
+
+  for (const { bee } of [collector, reader]) {
+    t.is(await repl.run(bee, 'ls'), 'agg/')
+    t.is(await repl.run(bee, 'ls agg/1.0.0/darwin/worker'), '2026-12-02T10:05')
+    t.is(
+      await repl.run(bee, 'cat agg/1.0.0/darwin/worker/2026-12-02T10:05'),
+      '{\n  "installs": 1\n}'
+    )
+    t.is(await repl.run(bee, 'rm -r agg'), 'this database is read-only')
+  }
+})
+
 function readTokenFields(count) {
   return {
     key: crypto.randomBytes(32),
@@ -850,6 +1054,93 @@ async function createBee(t, rows) {
   if (Object.keys(rows).length > 0) await batch.flush()
 
   return bee
+}
+
+// Opens the shared database: the collector's own one, or with keys as a reader
+async function createShared(t, { store = null, ...keys } = {}) {
+  if (store === null) {
+    store = new Corestore(await tmp(t))
+    t.teardown(() => store.close())
+  }
+
+  const shared = new Shared(store.namespace('shared'), keys)
+  t.teardown(() => shared.close(), { order: -1 })
+  await shared.ready()
+  return shared
+}
+
+function createReader(t, { key, encryptionKey }) {
+  return createShared(t, { key, encryptionKey })
+}
+
+// Autobee with its default options
+async function createAttacker(t, { key, encryptionKey }) {
+  const store = new Corestore(await tmp(t))
+  const attacker = new Autobee(store, key, { encryptionKey, apply: applyAll })
+  t.teardown(() => attacker.close(), { order: -1 })
+  await attacker.ready()
+  return attacker
+}
+
+// Like the shared database, but with rows from anyone
+async function applyAll(nodes, view) {
+  const batch = view.write()
+  for (const { value } of nodes) {
+    const { put, del } = JSON.parse(b4a.toString(value))
+    for (const key of Object.keys(put)) {
+      batch.tryPut(b4a.from(key), b4a.from(JSON.stringify(put[key])))
+    }
+    for (const key of del) batch.tryDelete(b4a.from(key))
+  }
+  await batch.flush()
+}
+
+function connect(t, a, b) {
+  const s1 = a.replicate(true)
+  const s2 = b.replicate(false)
+  for (const stream of [s1, s2]) stream.on('error', () => {}) // closes while in use
+  s1.pipe(s2).pipe(s1)
+  t.teardown(
+    () => {
+      s1.destroy()
+      s2.destroy()
+    },
+    { order: -2 }
+  )
+}
+
+async function rows({ bee }) {
+  const all = {}
+  for await (const { key, value } of bee.createReadStream()) {
+    all[b4a.toString(key)] = JSON.parse(b4a.toString(value))
+  }
+  return all
+}
+
+function waitForRows(shared, expected) {
+  const sorted = (all) => JSON.stringify(Object.entries(all).sort())
+  return waitUntil(async () => sorted(await rows(shared)) === sorted(expected))
+}
+
+// True once a database downloaded the last block of a log
+async function holds(shared, { key, length }) {
+  const core = shared.autobee.store.get({ key })
+  await core.ready()
+  const ok = core.length >= length && (await core.has(length - 1))
+  await core.close()
+  return ok
+}
+
+// The blocks of a database as they are stored, as text
+async function rawBlocks(store, autobee) {
+  let text = ''
+  for (const key of [autobee.local.key, ...autobee.views().map((view) => view.key)]) {
+    const core = store.get({ key })
+    await core.ready()
+    for (let i = 0; i < core.length; i++) text += b4a.toString(await core.get(i), 'latin1')
+    await core.close()
+  }
+  return text
 }
 
 async function createNetwork(t) {
