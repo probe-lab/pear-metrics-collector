@@ -8,6 +8,7 @@ const Corestore = require('corestore')
 const DHT = require('hyperdht')
 const IdEnc = require('hypercore-id-encoding')
 const goodbye = require('graceful-goodbye')
+const { platform } = require('which-runtime')
 const fs = require('bare-fs')
 const os = require('bare-os')
 const path = require('bare-path')
@@ -45,7 +46,14 @@ async function main() {
   let firewalled = true
   const timer = setInterval(async () => {
     firewalled = !firewalled
-    await append({ type: 'sample', time: Date.now(), dht: { app: { firewalled } } })
+    await append({
+      type: 'sample',
+      time: Date.now(),
+      version: '1.0.0',
+      platform,
+      process: 'worker',
+      dht: { app: { firewalled } }
+    })
     console.log(`sent app.firewalled=${firewalled}`)
   }, INTERVAL)
 

@@ -15,6 +15,10 @@ const Collector = require('../lib/collector')
 const Keys = require('../lib/keys')
 const repl = require('../lib/repl')
 
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const TIME = Date.now() // one time for all samples, so they share a total
+
 test('reads the samples of an install that joins while it runs', async (t) => {
   const net = await createNetwork(t)
   const collector = await startCollector(t, net)
@@ -178,6 +182,167 @@ test('after a restart, goes on with every saved install from its last sample', a
   t.is(accepts, 0, 'saved installs are not checked again')
 })
 
+test('totals: counts the installs and the firewalled DHT nodes', async (t) => {
+  const { collector, send } = await startTotals(t, 3)
+
+  await send(0, sample({ game: true, updater: true }))
+  await send(1, sample({ game: false, updater: true }))
+  await send(2, sample({ game: false }))
+  await collector.summarize()
+
+  t.alike(await total(collector), {
+    installs: 3,
+    dht: {
+      game: { installs: 3, firewalled: 1 },
+      updater: { installs: 2, firewalled: 2 }
+    }
+  })
+})
+
+test('totals: an install counts once, with its last sample', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+
+  await send(0, sample({ game: true }))
+  await collector.summarize()
+  t.alike(await total(collector), { installs: 1, dht: { game: { installs: 1, firewalled: 1 } } })
+
+  await send(0, sample({ game: false }))
+  await collector.summarize()
+  t.alike(await total(collector), { installs: 1, dht: { game: { installs: 1, firewalled: 0 } } })
+})
+
+test('totals: one per version, platform, process and 5 minutes', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const earlier = TIME - 5 * MINUTE
+
+  await send(0, sample({ game: true }))
+  await send(0, sample({ game: true }, { version: '1.0.1' }))
+  await send(0, sample({ game: true }, { platform: 'linux' }))
+  await send(0, sample({ game: true }, { process: 'bare' }))
+  await send(0, sample({ game: true }, { time: earlier }))
+  await collector.summarize()
+
+  const run = (line) => repl.run(collector.installs, line)
+  t.is(await run('ls agg'), '1.0.0/\n1.0.1/')
+  t.is(await run('ls agg/1.0.0'), 'darwin/\nlinux/')
+  t.is(await run('ls agg/1.0.0/darwin'), 'bare/\nworker/')
+  t.is(await run('ls agg/1.0.0/darwin/worker'), `${bucketName(earlier)}\n${bucketName(TIME)}`)
+})
+
+test('totals: a late sample corrects its total, up to 24 hours', async (t) => {
+  const { collector, send } = await startTotals(t, 2)
+  const late = Date.now() - 23 * HOUR
+
+  await send(0, sample({ game: true }, { time: late }))
+  await collector.summarize()
+  t.is((await total(collector, late)).installs, 1)
+
+  await send(1, sample({ game: true }, { time: late }))
+  await collector.summarize()
+  t.is((await total(collector, late)).installs, 2)
+
+  const tooLate = Date.now() - 25 * HOUR
+  await send(1, sample({ game: true }, { time: tooLate }))
+  await collector.summarize()
+  t.is(await total(collector, tooLate), null, 'too late')
+})
+
+test('totals: skips samples with bad input', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const good = sample({ game: true })
+
+  const bad = [
+    { ...good, time: Date.now() + HOUR },
+    { ...good, time: String(good.time) },
+    { ...good, time: null },
+    { ...good, version: undefined },
+    { ...good, version: '../../inst' },
+    { ...good, platform: 'a/b' },
+    { ...good, process: 'x'.repeat(33) },
+    { ...good, dht: undefined },
+    { ...good, dht: null },
+    { ...good, dht: [] },
+    { ...good, dht: { game: null } },
+    { ...good, dht: { game: { firewalled: 'yes' } } },
+    { ...good, dht: { 'a\x1b[2J': { firewalled: true } } }
+  ]
+  for (const value of bad) await send(0, value)
+  await collector.summarize()
+  t.is(await repl.run(collector.installs, 'ls agg'), '(empty)')
+
+  // Names that every object already has
+  await send(0, sample({ constructor: true, toString: false }))
+  await collector.summarize()
+  t.alike(await total(collector), {
+    installs: 1,
+    dht: {
+      constructor: { installs: 1, firewalled: 1 },
+      toString: { installs: 1, firewalled: 0 }
+    }
+  })
+})
+
+test('totals: samples from before a restart are counted after it', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const first = await startTotals(t, 1, { store })
+  await first.send(0, sample({ game: true }))
+  await first.collector.close()
+
+  const second = await startCollector(t, first.net, { store })
+  t.is(await total(second), null, 'not counted yet')
+  await second.summarize()
+
+  t.is((await total(second)).installs, 1)
+})
+
+test('totals: samples that are read again count once', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const first = await startTotals(t, 1, { store })
+  await first.send(0, sample({ game: true }))
+  await first.send(0, sample({ game: false }))
+  await first.collector.summarize()
+  const before = await total(first.collector)
+
+  // Without the install's rows, the log is read again from the start
+  await repl.run(first.collector.installs, 'rm -r inst', {
+    remove: (keys) => first.collector.remove(keys)
+  })
+  await first.collector.close()
+  const second = await startCollector(t, first.net, { store, ready: false })
+  const again = waitFor(second, 'sample', (key, value) => value.n === 2)
+  await second.ready()
+  await again
+  await second.summarize()
+
+  t.alike(before, { installs: 1, dht: { game: { installs: 1, firewalled: 0 } } })
+  t.alike(await total(second), before)
+})
+
+test('totals: the notes are deleted after 24 hours, the totals stay', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const run = (line) => repl.run(collector.installs, line)
+  await send(0, sample({ game: true }))
+  await collector.summarize()
+
+  await collector.summarize(TIME + 23 * HOUR)
+  t.is(await run('ls notes'), bucketName(TIME) + '/', 'kept for late samples')
+
+  await collector.summarize(TIME + 25 * HOUR)
+  t.is(await run('ls notes'), '(empty)')
+  t.is(await run('ls dirty'), '(empty)')
+  t.is((await total(collector)).installs, 1)
+})
+
+test('totals: counted on a timer', async (t) => {
+  const { collector, send } = await startTotals(t, 1, { interval: 50 })
+
+  await send(0, sample({ game: true }))
+
+  t.ok(await waitUntil(async () => (await total(collector)) !== null))
+})
+
 test('keys: create makes a token the collector can use', async (t) => {
   const blindPeer = crypto.randomBytes(32)
   const { token, collectorSecretKey } = Keys.create([blindPeer])
@@ -329,6 +494,42 @@ test('a removed install comes back with its next sample', async (t) => {
   t.is(saved.latest.value.n, 2)
 })
 
+// A collector and joined installs. send() resolves when the collector has saved
+// the sample.
+async function startTotals(t, count, opts = {}) {
+  const net = await createNetwork(t)
+  const collector = await startCollector(t, net, opts)
+  const installs = await createInstalls(t, net, count)
+  for (const install of installs) await install.send()
+
+  let n = 0
+  async function send(i, value) {
+    const id = ++n
+    const saved = waitFor(collector, 'sample', (key, saved) => saved.n === id)
+    await installs[i].sample({ ...value, n: id })
+    await saved
+  }
+
+  return { net, collector, send }
+}
+
+function sample(firewalled, opts) {
+  const dht = {}
+  for (const name of Object.keys(firewalled)) dht[name] = { firewalled: firewalled[name] }
+  return { time: TIME, version: '1.0.0', platform: 'darwin', process: 'worker', dht, ...opts }
+}
+
+async function total(collector, time = TIME) {
+  const path = 'agg/1.0.0/darwin/worker/' + bucketName(time)
+  const node = await collector.installs.get(b4a.from(path))
+  return node === null ? null : JSON.parse(b4a.toString(node.value))
+}
+
+// Such as 2026-12-02T10:05
+function bucketName(time) {
+  return new Date(time - (time % (5 * MINUTE))).toISOString().slice(0, 16)
+}
+
 async function createBee(t, rows) {
   const store = new Corestore(await tmp(t))
   const bee = new Hyperbee(store)
@@ -382,7 +583,7 @@ async function createNetwork(t) {
   }
 }
 
-async function startCollector(t, net, { store = null, ready = true } = {}) {
+async function startCollector(t, net, { store = null, ready = true, interval } = {}) {
   if (store === null) {
     store = new Corestore(await tmp(t))
     t.teardown(() => store.close())
@@ -392,7 +593,8 @@ async function startCollector(t, net, { store = null, ready = true } = {}) {
   const collector = new Collector(store, {
     dht,
     token: net.token,
-    collectorSecretKey: net.collectorKeyPair.secretKey
+    collectorSecretKey: net.collectorKeyPair.secretKey,
+    interval
   })
 
   t.teardown(

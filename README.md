@@ -4,7 +4,7 @@
 
 A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. It is the only writer of the app's metrics database. The install side is [pear-metrics].
 
-This package is in early development. It finds installs, checks that they joined with the app secret, and saves the last sample of each install. It does not build summaries or a shared database yet. It is built on the [hello-pear-bare] template:
+This package is in early development. It finds installs, checks that they joined with the app secret, saves the last sample of each install, and counts installs and firewalled DHT nodes per 5 minutes. It does not build a shared database yet. It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -62,6 +62,30 @@ In a terminal, you can type commands while it runs:
 ```
 
 `ls` lists what is under a path and `cat` shows one row. `rm` removes one row, and `rm -r` every row under a path. `help` lists the commands. The commands work on the collector's own database, which is not shared. `rm` does not block an install: it is saved again with its next sample.
+
+The collector counts totals per 5 minutes, in UTC:
+
+```
+> ls agg/1.0.0/darwin/worker/
+2026-12-02T10:00
+> cat agg/1.0.0/darwin/worker/2026-12-02T10:00
+{
+  "installs": 2,
+  "dht": {
+    "game": { "installs": 2, "firewalled": 1 }
+  }
+}
+```
+
+The path is `agg/<version>/<platform>/<process>/<start of the 5 minutes>`. An install counts once, with its last sample in the 5 minutes. Do not add up installs over several paths: an install can be in more than one, such as after an update.
+
+The totals come from three kinds of rows:
+
+1. `notes/<start>/<group>/<log key>`: what the install's last sample in those 5 minutes says. A newer sample replaces it. A group is `<version>/<platform>/<process>`.
+2. `dirty/<start>/<group>`: a mark that this total has new notes. It is written together with the note, so it survives a restart.
+3. `agg/<group>/<start>`: the total. Once a minute, the collector counts all notes of each marked total again, then removes the mark.
+
+Because a total is always counted from its notes, a sample that is read twice counts once, and a late sample corrects the total. Samples more than 24 hours late are not counted, so older notes are removed. This does not free disk space, because the database only grows.
 
 ### Try it locally
 
