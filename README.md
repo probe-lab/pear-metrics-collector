@@ -4,7 +4,7 @@
 
 A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. It is the only writer of the app's metrics database. The install side is [pear-metrics].
 
-This package is in early development. It finds installs, checks that they joined with the app secret, and prints the `firewalled` flag of each DHT node in each sample. It does not save samples or build the database yet. It is built on the [hello-pear-bare] template:
+This package is in early development. It finds installs, checks that they joined with the app secret, and prints the `firewalled` flag of each DHT node in each sample. It saves the last sample of each install. It does not build summaries or a shared database yet. It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -52,6 +52,16 @@ It prints one line per install and per sample:
 accepted <log key>
 <log key> game.firewalled=true updater.firewalled=true
 ```
+
+In a terminal, you can type commands while it runs:
+
+```
+> ls inst/
+<log key>/
+> cat inst/<log key>/latest
+```
+
+`ls` lists what is under a path and `cat` shows one row. `rm` removes one row, and `rm -r` every row under a path. `help` lists the commands. The commands work on the collector's own database, which is not shared. `rm` does not block an install: it is saved again with its next sample.
 
 ### Try it locally
 

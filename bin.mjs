@@ -2,6 +2,7 @@ import { command, flag, summary } from 'paparam'
 import { persistent } from 'bare-storage'
 import process from 'bare-process'
 import os from 'bare-os'
+import tty from 'bare-tty'
 import { isWindows } from 'which-runtime'
 import path from 'bare-path'
 import IdEnc from 'hypercore-id-encoding'
@@ -56,14 +57,19 @@ const app = new App({
   bootstrap: cmd.flags.bootstrap || null
 })
 
-app.on('message', (message) => console.log(message))
-app.on('updating', () => console.log('[updater] getting new update'))
-app.on('updating-delta', (delta) => console.log('[updater]', delta))
-app.on('updated', () => console.log('[updater] update complete... applying'))
+// Commands can be typed in a terminal, but not when the collector runs as a service
+const interactive = tty.isTTY(0) && tty.isTTY(1)
+let prompting = false
+
+app.on('message', (message) => print(() => console.log(message)))
+app.on('reply', (reply) => print(() => reply && console.log(reply)))
+app.on('updating', () => print(() => console.log('[updater] getting new update')))
+app.on('updating-delta', (delta) => print(() => console.log('[updater]', delta)))
+app.on('updated', () => print(() => console.log('[updater] update complete... applying')))
 app.on('update-applied', () =>
-  console.log('[updater] applied update, restart to run latest version')
+  print(() => console.log('[updater] applied update, restart to run latest version'))
 )
-app.on('error', (err) => console.error('[app:error]', err))
+app.on('error', (err) => print(() => console.error('[app:error]', err)))
 
 process.on('SIGHUP', () => app.exit(129))
 process.on('SIGINT', () => app.exit(130))
@@ -73,7 +79,34 @@ process.on('SIGTERM', () => app.exit(143))
 try {
   await app.ready()
   console.log('\nCLI ready. Press Ctrl+C to stop.\n')
+  if (interactive) readCommands()
 } catch (err) {
   console.error('[app:error]', err)
   await app.close().finally(() => Bare.exit(1))
+}
+
+// Prints above the prompt. A half-typed line is hidden by this, but not lost.
+function print(write) {
+  if (prompting) process.stdout.write('\r\x1b[K')
+  write()
+  if (prompting) process.stdout.write('> ')
+}
+
+function readCommands() {
+  let rest = ''
+
+  process.stdin.on('data', (data) => {
+    const lines = (rest + data.toString()).split('\n')
+    rest = lines.pop()
+    for (const line of lines) app.command(line)
+  })
+  process.stdin.on('end', () => (prompting = false)) // Ctrl+D: the collector goes on
+  app.on('close', () => {
+    prompting = false
+    process.stdin.destroy()
+  })
+
+  console.log('Type help for commands.')
+  prompting = true
+  process.stdout.write('> ')
 }

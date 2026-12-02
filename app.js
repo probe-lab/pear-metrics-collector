@@ -69,7 +69,17 @@ module.exports = class App extends ReadyResource {
       return
     }
 
+    if (message.startsWith('repl ')) {
+      this.emit('reply', message.slice('repl '.length))
+      return
+    }
+
     this.emit('message', message)
+  }
+
+  // Runs one line of the terminal in the worker. Answered by a 'reply' event.
+  command(line) {
+    this._send('repl ' + line)
   }
 
   _send(message) {

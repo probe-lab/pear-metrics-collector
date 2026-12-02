@@ -10,6 +10,7 @@ const IdEnc = require('hypercore-id-encoding')
 const Collector = require('../lib/collector')
 const format = require('../lib/format')
 const Keys = require('../lib/keys')
+const repl = require('../lib/repl')
 
 // mobile doesn't have the executable path (argv[0])
 // and the worker entry path (argv[1]) in the workers argv‘s
@@ -75,6 +76,18 @@ goodbye(async () => {
 
 pipe.on('data', async (data) => {
   const message = data.toString()
+  if (message.startsWith('repl ')) {
+    const reply = await repl
+      .run(collector.installs, message.slice('repl '.length), {
+        remove: (keys) => collector.remove(keys)
+      })
+      .catch((err) => {
+        return 'error: ' + err.message
+      })
+    pipe.write('repl ' + reply)
+    return
+  }
+
   if (message !== 'pear:applyUpdate') {
     pipe.write('unknown-message ' + message)
     return
