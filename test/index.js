@@ -14,6 +14,7 @@ const Token = require('pear-metrics/lib/token')
 const Collector = require('../lib/collector')
 const Keys = require('../lib/keys')
 const repl = require('../lib/repl')
+const types = require('../lib/types')
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -227,6 +228,50 @@ test('totals: a state counts installs per value, with their last sample', async 
   })
 })
 
+test('totals: a gauge gives the p50 and p99 over the installs', async (t) => {
+  const { collector, send } = await startTotals(t, 3)
+  const lag = (p50, p99) => sample({}, { loopLag: { p50, p99 } })
+
+  // Per install: the median of its p50 and the largest p99
+  await send(0, lag(9, 10))
+  await send(0, lag(1, 70.5))
+  await send(0, lag(2, 30))
+  await send(1, lag(4, 20))
+  await send(2, lag(3, 100))
+  await collector.summarize()
+
+  t.alike(await total(collector), {
+    installs: 3,
+    dht: {},
+    loopLag: { p50: { p50: 3, p99: 4 }, p99: { p50: 70.5, p99: 100 } }
+  })
+})
+
+test('totals: a gauge over many values', (t) => {
+  const { count } = types.gauge(50)
+  const values = []
+  for (let i = 1000; i > 0; i--) values.push(i) // not sorted
+
+  t.alike(count(values), { p50: 500, p99: 990 })
+  t.alike(count([7]), { p50: 7, p99: 7 })
+  t.is(values[0], 1000, 'input not changed')
+})
+
+test('totals: null means not measured', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+
+  await send(0, sample({ game: true }, { loopLag: null }))
+  await send(0, sample({ game: true }, { loopLag: { p50: 1, p99: 2 } }))
+  await send(0, sample({ game: false }, { loopLag: null }))
+  await collector.summarize()
+
+  t.alike(await total(collector), {
+    installs: 1,
+    dht: { game: { installs: 1, firewalled: 0 } },
+    loopLag: { p50: { p50: 1, p99: 1 }, p99: { p50: 2, p99: 2 } }
+  })
+})
+
 test('totals: counters are added up over installs', async (t) => {
   const { collector, send } = await startTotals(t, 2)
   const counters = (client, server, random) => ({
@@ -390,9 +435,7 @@ test('totals: skips samples with bad input', async (t) => {
     { ...good, version: '../../inst' },
     { ...good, platform: 'a/b' },
     { ...good, process: 'x'.repeat(33) },
-    { ...good, dht: null },
     { ...good, dht: [] },
-    { ...good, dht: { game: null } },
     { ...good, dht: { game: { firewalled: 'yes' } } },
     { ...good, dht: { 'a\x1b[2J': { firewalled: true } } },
     { ...good, dht: { game: { requests: { timeouts: -1 } } } },
@@ -403,8 +446,10 @@ test('totals: skips samples with bad input', async (t) => {
     { ...good, dht: { game: { natType: 'my own text' } } },
     { ...good, dht: { game: { natType: 'toString' } } },
     { ...good, dht: { game: { natType: ['open'] } } },
-    { ...good, dht: { game: { natType: null } } },
-    { ...good, swarms: { game: { connects: { client: null } } } },
+    { ...good, swarms: { game: { connects: { client: 1 } } } },
+    { ...good, loopLag: 1 },
+    { ...good, loopLag: { p50: '1' } },
+    { ...good, loopLag: { p99: [1] } },
     { ...good, swarms: { 'a/b': {} } }
   ]
   for (const value of bad) await send(0, value)

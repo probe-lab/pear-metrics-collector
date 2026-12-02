@@ -57,7 +57,8 @@ async function main() {
       version: '1.0.0',
       platform,
       process: 'worker',
-      dht: { app: { firewalled, natType, requests: { responses, timeouts: 0 } } }
+      dht: { app: { firewalled, natType, requests: { responses, timeouts: 0 } } },
+      loopLag: { p50: Math.random(), p99: 10 + Math.random() * 10 }
     })
     console.log(`sent app.firewalled=${firewalled}`)
   }, INTERVAL)

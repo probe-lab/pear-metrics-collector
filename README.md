@@ -88,6 +88,9 @@ The path is `agg/<version>/<platform>/<process>/<start of the 5 minutes>`. Each 
 | `counter` | connections, punches, requests | how often it happened in 5 minutes |
 | `flag`    | firewalled                     | installs that last said yes        |
 | `state`   | NAT type                       | installs that last had each value  |
+| `gauge`   | event loop lag                 | p50 and p99 over the installs      |
+
+A sample has the p50 and p99 of its event loop lag. For each install, the collector takes the median of its p50 values and its largest p99. So `loopLag.p99.p50` is the p50 over the installs of the largest p99. With fewer than 100 installs, the p99 over the installs is the largest value.
 
 An install counts once. Do not add up installs over several paths: an install can be in more than one, such as after an update.
 
