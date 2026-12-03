@@ -6,8 +6,10 @@ import tty from 'bare-tty'
 import { isWindows } from 'which-runtime'
 import path from 'bare-path'
 import IdEnc from 'hypercore-id-encoding'
+import Corestore from 'corestore'
 import pkg from './package.json'
 import App from './app.js'
+import Collector from './lib/collector.js'
 import Keys from './lib/keys.js'
 
 const appName = pkg.productName || pkg.name
@@ -18,7 +20,8 @@ const cmd = command(
   summary(pkg.description),
   flag('--storage <dir>', 'custom storage directory'),
   flag('--no-updates', 'disable OTA updates for this run'),
-  flag('--init', 'create the keys for a new app and print its app token'),
+  flag('--init', 'create the keys for a new app and print its tokens'),
+  flag('--tokens', 'print the tokens again'),
   flag('--blind-peer <key>', 'blind peer key for --init, can be given more than once').multiple(),
   flag('--bootstrap <nodes>', 'DHT bootstrap nodes as host:port,host:port (for a test network)')
 )
@@ -34,11 +37,17 @@ try {
   if (cmd.flags.init) {
     const keys = Keys.create((cmd.flags.blindPeer || []).map((key) => IdEnc.decode(key)))
     Keys.save(dir, keys)
-    console.log(`Keys saved in ${dir}. App token:\n\n${keys.token}`)
-    Bare.exit()
+    console.log(`Keys saved in ${dir}.`)
   }
 
-  Keys.load(dir) // fails early if there are no keys
+  const { token } = Keys.load(dir) // fails early if there are no keys
+
+  if (cmd.flags.init || cmd.flags.tokens) {
+    const read = await readToken(token)
+    console.log(`\nApp token, goes into the app:\n\n${token}`)
+    console.log(`\nRead token, for dashboards:\n\n${read}`)
+    Bare.exit()
+  }
 } catch (err) {
   console.error('[app:error]', err.message)
   Bare.exit(1)
@@ -83,6 +92,19 @@ try {
 } catch (err) {
   console.error('[app:error]', err)
   await app.close().finally(() => Bare.exit(1))
+}
+
+// Opens the store as workers/main.js does. A running collector has it locked.
+async function readToken(token) {
+  const store = new Corestore(path.join(dir, 'pear-runtime', 'corestore'))
+
+  try {
+    return await Collector.readToken(store.namespace('collector'), token)
+  } catch (err) {
+    throw new Error(`cannot open the storage, stop the collector first (${err.message})`)
+  } finally {
+    await store.close().catch(() => {})
+  }
 }
 
 // Prints above the prompt. A half-typed line is hidden by this, but not lost.

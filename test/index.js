@@ -728,6 +728,29 @@ test('read token: encode refuses keys of the wrong size', (t) => {
   t.exception(() => ReadToken.encode({ ...fields, blindPeers: [b4a.alloc(33)] }))
 })
 
+test('read token: reads the totals of the collector with the same store', async (t) => {
+  const net = await createNetwork(t)
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+
+  // As --init does it: before the collector runs for the first time
+  const token = await Collector.readToken(store, net.token)
+  t.alike(ReadToken.decode(token).blindPeers, net.fields.blindPeers)
+
+  const { collector, send } = await startTotals(t, 1, { net, store })
+  await send(0, sample({ game: true }))
+  await collector.summarize()
+  const totals = await rows(collector.shared)
+  t.is(Object.keys(totals).length, 1)
+
+  const reader = await createReader(t, ReadToken.decode(token))
+  connect(t, collector.shared.autobee, reader.autobee)
+  t.ok(await waitForRows(reader, totals))
+
+  await collector.close()
+  t.is(await Collector.readToken(store, net.token), token, 'the same after the collector ran')
+})
+
 test('repl: ls and cat', async (t) => {
   const bee = await createBee(t, {
     'inst/aaa/info': { accepted: 1 },
@@ -1090,8 +1113,8 @@ function requests(responses, timeouts) {
 
 // A collector and joined installs. send() resolves when the collector has saved
 // the sample.
-async function startTotals(t, count, opts = {}) {
-  const net = await createNetwork(t)
+async function startTotals(t, count, { net = null, ...opts } = {}) {
+  if (net === null) net = await createNetwork(t)
   const collector = await startCollector(t, net, opts)
   const installs = await createInstalls(t, net, count)
   for (const install of installs) await install.send()

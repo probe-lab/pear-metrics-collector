@@ -34,10 +34,23 @@ This package is in early development. It finds installs, checks that they joined
 
 ## Usage
 
-Create the keys for a new app once. This saves them in `collector.json` in the storage directory and prints the app token, which goes into the app:
+Create the keys for a new app once. This saves them in `collector.json` in the storage directory and prints two tokens:
 
 ```sh
 npm start -- --storage ./collector --init --blind-peer <blind peer key>
+```
+
+| Token      | Goes to    | Gives                                                            |
+| ---------- | ---------- | ---------------------------------------------------------------- |
+| App token  | The app    | What an install needs to send its samples                        |
+| Read token | Dashboards | Read access to the totals. It cannot be taken back from a holder |
+
+The read token has the key of the shared database, the key that decrypts it, and the blind peers. Nothing reads with it yet, and the collector does not put the shared database on the blind peers yet.
+
+To print both tokens again, stop the collector and run:
+
+```sh
+npm start -- --storage ./collector --tokens
 ```
 
 Start the collector:
