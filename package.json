@@ -2,7 +2,7 @@
   "name": "pear-metrics-collector",
   "version": "0.1.0-alpha.0",
   "description": "Collects opt-in metrics from Pear app installs",
-  "private": true,
+  "private": false,
   "bin": "bin.mjs",
   "upgrade": "pear://eip5q9ritpug3f8cqqa8e3s1eka9j1rcs38pb848da7ofsqwjgio",
   "scripts": {
