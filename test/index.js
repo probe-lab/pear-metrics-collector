@@ -846,6 +846,25 @@ test('shared: both keys come from the store', async (t) => {
   t.unlike(shared[0].encryptionKey, (await createShared(t)).encryptionKey, 'another store')
 })
 
+test('shared: two databases in one store are apart', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+
+  const [a, b] = ['a', 'b'].map((name) => new Shared(store.namespace(name)))
+  for (const shared of [a, b]) {
+    t.teardown(() => shared.close(), { order: -1 })
+    await shared.ready()
+  }
+
+  t.unlike(a.key, b.key)
+  t.unlike(a.encryptionKey, b.encryptionKey)
+
+  await a.write({ put: { 'agg/a': 1 } })
+  await b.write({ put: { 'agg/b': 2 } })
+  t.alike(await rows(a), { 'agg/a': 1 })
+  t.alike(await rows(b), { 'agg/b': 2 })
+})
+
 test('shared: a reader gets the rows, also those written later', async (t) => {
   const collector = await createShared(t)
   await collector.write({ put: { 'agg/a': 1, 'agg/b': 2 } })
