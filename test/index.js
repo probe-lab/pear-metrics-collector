@@ -16,6 +16,7 @@ const Token = require('pear-metrics/lib/token')
 const Collector = require('../lib/collector')
 const Keys = require('../lib/keys')
 const ReadToken = require('../lib/read-token')
+const Reader = require('../lib/reader')
 const repl = require('../lib/repl')
 const Shared = require('../lib/shared')
 const types = require('../lib/types')
@@ -1142,6 +1143,102 @@ test('shared: repl ls and cat', async (t) => {
   }
 })
 
+test('reader: gets the totals from the blind peer while the collector is offline', async (t) => {
+  const { net, collector, token, totals } = await startTotalsWithToken(t)
+  await collector.close()
+
+  const reader = await createTokenReader(t, net, token)
+  t.ok(await waitForRows(reader, totals))
+})
+
+test('reader: says when the collector changes a total', async (t) => {
+  const { net, collector, send, token, totals } = await startTotalsWithToken(t)
+  const reader = await createTokenReader(t, net, token)
+  t.ok(await waitForRows(reader, totals))
+
+  // What a dashboard does: it reads the rows each time the reader says so,
+  // and at no other time
+  let seen = Promise.resolve(null)
+  reader.on('update', () => {
+    seen = seen.then(() => rows(reader))
+  })
+
+  await send(0, sample({ game: false }))
+  await collector.summarize()
+  const changed = await rows(collector.shared)
+  t.unlike(changed, totals)
+
+  t.ok(await waitUntil(async () => sameRows(await seen, changed)))
+})
+
+test('reader: finds the database when a blind peer in the token does not answer', async (t) => {
+  const { net, token, totals } = await startTotalsWithToken(t)
+  const fields = ReadToken.decode(token)
+  const other = ReadToken.encode({
+    ...fields,
+    blindPeers: [crypto.randomBytes(32), ...fields.blindPeers, crypto.randomBytes(32)]
+  })
+
+  const reader = await createTokenReader(t, net, other)
+  t.ok(await waitForRows(reader, totals))
+})
+
+test('reader: connects again after it loses the blind peer', async (t) => {
+  const { net, collector, send, token, totals } = await startTotalsWithToken(t)
+  const reader = await createTokenReader(t, net, token, { backoff: [50] })
+  t.absent(reader.connected, 'not while it opens')
+
+  await waitFor(reader, 'connect', () => true)
+  t.ok(reader.connected)
+  t.ok(await waitForRows(reader, totals))
+
+  const lost = waitFor(reader, 'disconnect', () => true)
+  t.is(net.drop(reader.dht.defaultKeyPair.publicKey), 1, 'the blind peer drops the reader')
+  await lost
+  t.absent(reader.connected)
+
+  await send(0, sample({ game: false }))
+  await collector.summarize()
+  const changed = await rows(collector.shared)
+  t.unlike(changed, totals)
+
+  t.ok(await waitForRows(reader, changed), 'a total from after the loss')
+  t.ok(reader.connected)
+})
+
+test('reader: a new token in the same store reads the database of that token', async (t) => {
+  const old = await startTotalsWithToken(t)
+  const next = await startTotalsWithToken(t, sample({ game: true }, { version: '2.0.0' }))
+  t.unlike(next.totals, old.totals)
+
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+
+  const first = await createTokenReader(t, old.net, old.token, { store })
+  t.ok(await waitForRows(first, old.totals))
+  await first.close()
+
+  const second = await createTokenReader(t, next.net, next.token, { store })
+  t.ok(await waitForRows(second, next.totals), 'and nothing of the old one')
+  await second.close()
+
+  const again = await createTokenReader(t, old.net, old.token, { store })
+  t.alike(await rows(again), old.totals, 'the old one is still there')
+})
+
+test('reader: refuses a token that is not a read token', async (t) => {
+  const net = await createNetwork(t)
+  const store = new Corestore(await tmp(t))
+  const dht = new DHT({ bootstrap: net.bootstrap })
+  t.teardown(async () => {
+    await dht.destroy()
+    await store.close()
+  })
+
+  t.exception(() => new Reader(store, { dht, token: net.token }), /invalid token/, 'app token')
+  t.exception(() => new Reader(store, { dht, token: '' }), /invalid token/, 'empty')
+})
+
 function readTokenFields(count) {
   return {
     key: crypto.randomBytes(32),
@@ -1250,6 +1347,46 @@ async function createBlindPeerReader(t, net, keys) {
   return reader
 }
 
+// A collector with one total that is on the blind peer, and its read token
+async function startTotalsWithToken(t, value = sample({ game: true })) {
+  const net = await createNetwork(t)
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const token = await Collector.readToken(store, net.token)
+
+  const { collector, send } = await startTotals(t, 1, { net, store })
+  await send(0, value)
+  await collector.summarize()
+  const totals = await rows(collector.shared)
+
+  const keys = ReadToken.decode(token)
+  await waitForRows(await createBlindPeerReader(t, net, keys), totals)
+
+  return { net, collector, send, token, totals }
+}
+
+// A dashboard on another machine: all it has is the read token
+async function createTokenReader(t, net, token, { store = null, ...opts } = {}) {
+  if (store === null) {
+    store = new Corestore(await tmp(t))
+    t.teardown(() => store.close())
+  }
+
+  const dht = new DHT({ bootstrap: net.bootstrap })
+  const reader = new Reader(store, { dht, token, ...opts })
+
+  t.teardown(
+    async () => {
+      await reader.close()
+      await dht.destroy()
+    },
+    { order: -1 }
+  )
+
+  await reader.ready()
+  return reader
+}
+
 // Autobee with its default options
 async function createAttacker(t, { key, encryptionKey }) {
   const store = new Corestore(await tmp(t))
@@ -1295,8 +1432,12 @@ async function rows({ bee }) {
 }
 
 function waitForRows(shared, expected) {
+  return waitUntil(async () => sameRows(await rows(shared), expected))
+}
+
+function sameRows(a, b) {
   const sorted = (all) => JSON.stringify(Object.entries(all).sort())
-  return waitUntil(async () => sorted(await rows(shared)) === sorted(expected))
+  return a !== null && b !== null && sorted(a) === sorted(b)
 }
 
 // True once a database downloaded the last block of a log
@@ -1350,12 +1491,24 @@ async function createNetwork(t) {
     return ok
   }
 
+  // Closes the connections that the blind peer has with one peer
+  function drop(publicKey) {
+    let dropped = 0
+    for (const connection of blindPeer.swarm.connections) {
+      if (!b4a.equals(connection.remotePublicKey, publicKey)) continue
+      connection.destroy()
+      dropped++
+    }
+    return dropped
+  }
+
   return {
     bootstrap: testnet.bootstrap,
     fields,
     token: Token.encode(fields),
     collectorKeyPair,
-    held
+    held,
+    drop
   }
 }
 

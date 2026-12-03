@@ -285,6 +285,7 @@ The platform-specific `make:<platform>-<arch>` scripts build unsigned standalone
 - `workers/main.js` - Bare worker: updates and the collector
 - `lib/collector.js` - finds installs and reads their samples
 - `lib/shared.js` - the shared database with the totals
+- `lib/reader.js` - reads the shared database of a collector with its read token
 - `lib/keys.js` - creates, saves and loads the collector's keys
 - `scripts/dev-*.js` - local test network and fake install
 - `scripts/make.js` - standalone builder with host selection, signing, and notarization support
