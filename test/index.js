@@ -607,6 +607,50 @@ test('totals: rm removes them from the shared database', async (t) => {
   t.is(await run('ls'), 'inst/\nsamples/')
 })
 
+test('totals: a reader gets them from the blind peer while the collector is offline', async (t) => {
+  const { net, collector, send } = await startTotals(t, 1)
+  await send(0, sample({ game: true }))
+  await collector.summarize()
+  const totals = await rows(collector.shared)
+  t.is(Object.keys(totals).length, 1)
+
+  const keys = { key: collector.shared.key, encryptionKey: collector.shared.encryptionKey }
+  const online = await createBlindPeerReader(t, net, keys)
+  t.ok(await waitForRows(online, totals), 'from the blind peer')
+  t.is(collector.logs.size, 2, 'the collector takes none of its logs for an install')
+
+  await collector.close()
+  const offline = await createBlindPeerReader(t, net, keys)
+  t.ok(await waitForRows(offline, totals), 'while the collector is offline')
+})
+
+test('totals: after a restart, new ones get to the blind peer', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const first = await startTotals(t, 1, { store })
+  await first.send(0, sample({ game: true }))
+  await first.collector.summarize()
+  const before = await rows(first.collector.shared)
+
+  const keys = {
+    key: first.collector.shared.key,
+    encryptionKey: first.collector.shared.encryptionKey
+  }
+  t.ok(await waitForRows(await createBlindPeerReader(t, first.net, keys), before))
+  await first.collector.close()
+
+  const second = await startCollector(t, first.net, { store })
+  const next = waitFor(second, 'sample', (key, value) => value.n === 2)
+  await first.installs[0].sample({ ...sample({ game: true }, { version: '2.0.0' }), n: 2 })
+  await next
+  await second.summarize()
+  const after = await rows(second.shared)
+  t.is(Object.keys(after).length, 2, 'a new total')
+
+  const reader = await createBlindPeerReader(t, first.net, keys)
+  t.ok(await waitForRows(reader, after))
+})
+
 test('totals: counted on a timer', async (t) => {
   const { collector, send } = await startTotals(t, 1, { interval: 50 })
 
@@ -1184,6 +1228,26 @@ async function createShared(t, { store = null, ...keys } = {}) {
 
 function createReader(t, { key, encryptionKey }) {
   return createShared(t, { key, encryptionKey })
+}
+
+// A reader that is connected to the blind peer only, as a dashboard on
+// another machine
+async function createBlindPeerReader(t, net, keys) {
+  const reader = await createReader(t, keys)
+  const dht = new DHT({ bootstrap: net.bootstrap })
+  const socket = dht.connect(net.fields.blindPeers[0])
+  socket.on('error', () => {}) // closes while in use
+  reader.autobee.replicate(socket)
+
+  t.teardown(
+    async () => {
+      socket.destroy()
+      await dht.destroy()
+    },
+    { order: -2 }
+  )
+
+  return reader
 }
 
 // Autobee with its default options

@@ -4,7 +4,7 @@
 
 A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. It is the only writer of the app's metrics database. The install side is [pear-metrics].
 
-This package is in early development. It finds installs, checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database. Other machines cannot read that database yet. It is built on the [hello-pear-bare] template:
+This package is in early development. It finds installs, checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database and puts that database on the blind peers. There is no command yet that reads it on another machine. It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -45,7 +45,7 @@ npm start -- --storage ./collector --init --blind-peer <blind peer key>
 | App token  | The app    | What an install needs to send its samples                        |
 | Read token | Dashboards | Read access to the totals. It cannot be taken back from a holder |
 
-The read token has the key of the shared database, the key that decrypts it, and the blind peers. Nothing reads with it yet, and the collector does not put the shared database on the blind peers yet.
+The read token has the key of the shared database, the key that decrypts it, and the blind peers. The collector puts the shared database on these blind peers, so a holder of the read token can get the totals from them while the collector is offline. The blind peers cannot read it. No command takes a read token yet.
 
 To print both tokens again, stop the collector and run:
 
