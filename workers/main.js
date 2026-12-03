@@ -76,7 +76,7 @@ pipe.on('data', async (data) => {
   const message = data.toString()
   if (message.startsWith('repl ')) {
     const reply = await repl
-      .run(collector.installs, message.slice('repl '.length), {
+      .run([collector.shared.bee, collector.installs], message.slice('repl '.length), {
         remove: (keys) => collector.remove(keys)
       })
       .catch((err) => {

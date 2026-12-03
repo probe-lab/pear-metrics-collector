@@ -400,7 +400,7 @@ test('totals: one per version, platform, process and 5 minutes', async (t) => {
   await send(0, sample({ game: true }, { time: earlier }))
   await collector.summarize()
 
-  const run = (line) => repl.run(collector.installs, line)
+  const run = (line) => repl.run(collector.shared.bee, line)
   t.is(await run('ls agg'), '1.0.0/\n1.0.1/')
   t.is(await run('ls agg/1.0.0'), 'darwin/\nlinux/')
   t.is(await run('ls agg/1.0.0/darwin'), 'bare/\nworker/')
@@ -458,7 +458,7 @@ test('totals: skips samples with bad input', async (t) => {
   ]
   for (const value of bad) await send(0, value)
   await collector.summarize()
-  t.is(await repl.run(collector.installs, 'ls agg'), '(empty)')
+  t.is(await repl.run(collector.shared.bee, 'ls agg'), '(empty)')
 
   // Names that every object already has
   await send(0, sample({ constructor: true, toString: false }))
@@ -556,6 +556,55 @@ test('totals: the sample rows are deleted after 24 hours, the totals stay', asyn
   t.is(await run('ls samples'), '(empty)')
   t.is(await run('ls dirty'), '(empty)')
   t.is((await total(collector)).installs, 1)
+})
+
+test('totals: are in the shared database, and nothing else is', async (t) => {
+  const { collector, send } = await startTotals(t, 2)
+  await send(0, sample({ game: true }))
+  await send(1, sample({ game: false }))
+  await collector.summarize()
+
+  const path = 'agg/1.0.0/darwin/worker/' + bucketName(TIME)
+  const expected = { [path]: { installs: 2, dht: { game: { installs: 2, firewalled: 1 } } } }
+  t.alike(await rows(collector.shared), expected)
+  t.is(await repl.run(collector.installs, 'ls'), 'inst/\nsamples/', 'no totals with the installs')
+
+  const reader = await createReader(t, collector.shared)
+  connect(t, collector.shared.autobee, reader.autobee)
+  t.ok(await waitForRows(reader, expected), 'a reader gets the totals and no other row')
+})
+
+test('totals: a total that is counted again stays the same', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  await send(0, sample({}, requests(10, 2)))
+  await collector.summarize()
+  const before = await rows(collector.shared)
+
+  // As after a crash between the total and the mark that it is counted
+  const batch = collector.installs.write()
+  batch.tryPut(b4a.from(`dirty/${bucketName(TIME)}/1.0.0/darwin/worker`), b4a.from('true'))
+  await batch.flush()
+  await collector.summarize()
+
+  t.is(Object.keys(before).length, 1)
+  t.alike(await rows(collector.shared), before)
+  t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)')
+})
+
+test('totals: rm removes them from the shared database', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  await send(0, sample({ game: true }))
+  await collector.summarize()
+
+  const both = [collector.shared.bee, collector.installs]
+  const run = (line) => repl.run(both, line, { remove: (keys) => collector.remove(keys) })
+  t.is(await run('ls'), 'agg/\ninst/\nsamples/', 'both databases as one')
+  t.ok((await run('cat agg/1.0.0/darwin/worker/' + bucketName(TIME))).includes('"installs": 1'))
+  t.ok((await run('ls inst')).endsWith('/'), 'the second database')
+
+  t.is(await run('rm -r agg'), 'removed 1 row')
+  t.is(await total(collector), null)
+  t.is(await run('ls'), 'inst/\nsamples/')
 })
 
 test('totals: counted on a timer', async (t) => {
@@ -693,6 +742,28 @@ test('repl: ls and cat', async (t) => {
   t.is(await repl.run(bee, 'ls inst/a'), '(empty)', 'a path, not a text prefix')
   t.is(await repl.run(bee, 'cat inst/bbb/info'), '{\n  "accepted": 2\n}')
   t.is(await repl.run(bee, 'cat inst/zzz/info'), 'not found: inst/zzz/info')
+})
+
+test('repl: several databases as one', async (t) => {
+  const first = await createBee(t, { 'agg/a': 1, 'both/x': 1 })
+  const second = await createBee(t, { 'inst/aaa/info': 2, 'both/x': 2, 'both/y': 2 })
+  const remove = async (keys) => {
+    for (const bee of [first, second]) {
+      const batch = bee.write()
+      for (const key of keys) batch.tryDelete(b4a.from(key))
+      await batch.flush()
+    }
+  }
+  const run = (line) => repl.run([first, second], line, { remove })
+
+  t.is(await run('ls'), 'agg/\nboth/\ninst/')
+  t.is(await run('ls both'), 'x\ny', 'a row in both shows once')
+  t.is(await run('cat inst/aaa/info'), '2')
+  t.is(await run('cat both/x'), '1', 'the first database wins')
+  t.is(await run('cat zzz'), 'not found: zzz')
+  t.is(await run('rm both'), 'both has rows under it (use rm -r)')
+  t.is(await run('rm -r both'), 'removed 2 rows', 'a row in both counts once')
+  t.is(await run('ls'), 'agg/\ninst/')
 })
 
 test('repl: empty database, empty line and wrong input', async (t) => {
@@ -1052,7 +1123,7 @@ function sample(firewalled, opts) {
 
 async function total(collector, time = TIME) {
   const path = 'agg/1.0.0/darwin/worker/' + bucketName(time)
-  const node = await collector.installs.get(b4a.from(path))
+  const node = await collector.shared.bee.get(b4a.from(path))
   return node === null ? null : JSON.parse(b4a.toString(node.value))
 }
 

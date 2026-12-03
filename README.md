@@ -4,7 +4,7 @@
 
 A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. It is the only writer of the app's metrics database. The install side is [pear-metrics].
 
-This package is in early development. It finds installs, checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It does not build a shared database yet. It is built on the [hello-pear-bare] template:
+This package is in early development. It finds installs, checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database. Other machines cannot read that database yet. It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -63,7 +63,7 @@ In a terminal, you can type commands while it runs:
 > cat inst/<log key>/latest
 ```
 
-`ls` lists what is under a path and `cat` shows one row. `rm` removes one row, and `rm -r` every row under a path. `help` lists the commands. The commands work on the collector's own database, which is not shared. `rm` does not block an install: it is saved again with its next sample.
+`ls` lists what is under a path and `cat` shows one row. `rm` removes one row, and `rm -r` every row under a path. `help` lists the commands. The commands show two databases as one: the totals under `agg/`, which are in the shared database, and the rows per install, which stay on this machine. `rm` does not block an install: it is saved again with its next sample.
 
 The collector counts totals per 5 minutes, in UTC:
 
@@ -100,7 +100,7 @@ The totals come from three kinds of rows:
 
 1. `samples/<start>/<group>/<log key>/<entry>`: what one sample adds. Counters in a sample are running totals, so this is the difference to the install's sample before it. After an app restart, counters begin at 0 again. A group is `<version>/<platform>/<process>`.
 2. `dirty/<start>/<group>`: a mark that this total has new rows. It is written together with the row, so it survives a restart.
-3. `agg/<group>/<start>`: the total. Once a minute, the collector adds up all rows of each marked total again, then removes the mark.
+3. `agg/<group>/<start>`: the total, in the shared database. Once a minute, the collector adds up all rows of each marked total again, then removes the mark.
 
 A row depends only on the install's log, so a sample that is read twice makes the same row again. If a sample is bad, the next one makes up for it. A late sample corrects the total. Samples more than 24 hours late are not counted, so older rows are removed. This does not free disk space, because the database only grows.
 
@@ -271,6 +271,7 @@ The platform-specific `make:<platform>-<arch>` scripts build unsigned standalone
 - `app.js` - update resource used by the entrypoint
 - `workers/main.js` - Bare worker: updates and the collector
 - `lib/collector.js` - finds installs and reads their samples
+- `lib/shared.js` - the shared database with the totals
 - `lib/keys.js` - creates, saves and loads the collector's keys
 - `scripts/dev-*.js` - local test network and fake install
 - `scripts/make.js` - standalone builder with host selection, signing, and notarization support
