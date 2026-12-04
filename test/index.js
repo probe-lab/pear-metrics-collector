@@ -1226,6 +1226,19 @@ test('reader: a new token in the same store reads the database of that token', a
   t.alike(await rows(again), old.totals, 'the old one is still there')
 })
 
+test('reader: closes without being opened', async (t) => {
+  const net = await createNetwork(t)
+  const store = new Corestore(await tmp(t))
+  const dht = new DHT({ bootstrap: net.bootstrap })
+  t.teardown(async () => {
+    await dht.destroy()
+    await store.close()
+  })
+
+  const reader = new Reader(store, { dht, token: ReadToken.encode(readTokenFields(1)) })
+  await t.execution(reader.close())
+})
+
 test('reader: refuses a token that is not a read token', async (t) => {
   const net = await createNetwork(t)
   const store = new Corestore(await tmp(t))
