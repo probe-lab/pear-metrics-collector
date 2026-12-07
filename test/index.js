@@ -341,43 +341,97 @@ test('direct: a peer without the key of the private database cannot download it'
   const database = collector.installs.core
   t.ok(database.length > 0, 'the private database has rows')
 
-  // A peer with the app token: it finds the collector on the topic, and the
-  // collector replicates its store with it
+  // A peer with the app token and the key of one install log
   const store = new Corestore(await tmp(t))
   const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
-  swarm.on('connection', (connection) => store.replicate(connection))
+  const wakeup = new Wakeup()
+  wakeup.session(net.fields.referrer, {
+    onpeeractive: (peer, session) => session.announce(peer, [{ key: install.key, length: 0 }])
+  })
+  swarm.on('connection', (connection) => {
+    store.replicate(connection)
+    wakeup.addStream(connection)
+  })
   t.teardown(async () => {
     await swarm.destroy()
     await store.close()
   })
-  swarm.join(topic(net.fields.referrer), { server: false, client: true })
-  await swarm.flush()
 
   // By name: the names of the collector make other keys in another store
   const guess = new Hyperbee(store.namespace('installs'))
   await guess.ready()
   t.unlike(guess.core.key, database.key, 'the same name gives another key')
 
-  const log = store.get({ key: install.key })
-  t.alike(await log.get(1), await install.core.get(1), 'with its key, it gets an install log')
-  t.is(guess.core.peers.length, 0, 'and not the core with the guessed name')
-
-  // By discovery key, with a wrong key, as the test of hypercore does it. The
-  // core is in a second store, so it is sent only after the change.
-  const other = new Corestore(await tmp(t))
-  t.teardown(() => other.close())
-  const fake = other.get({ key: crypto.randomBytes(32) })
+  // By discovery key, with a wrong key, as the test of hypercore does it
+  const fake = store.get({ key: crypto.randomBytes(32) })
   await fake.ready()
   fake.core.discoveryKey = database.discoveryKey
 
-  const connection = [...collector.swarm.connections].find((connection) =>
-    b4a.equals(connection.remotePublicKey, swarm.keyPair.publicKey)
-  )
-  const closed = new Promise((resolve) => connection.once('error', resolve))
-  other.replicate([...swarm.connections][0])
+  // The store asks for its open cores when it connects
+  swarm.join(topic(net.fields.referrer), { server: false, client: true })
+  await swarm.flush()
 
-  t.is((await closed).code, 'INVALID_CAPABILITY', 'the collector closes the connection')
-  t.is(fake.length, 0, 'nothing downloaded')
+  const log = store.get({ key: install.key })
+  t.alike(await log.get(1), await install.core.get(1), 'it gets the log that it names')
+  t.is(guess.core.peers.length, 0, 'not the core with the guessed name')
+  t.is(fake.peers.length, 0, 'not the private database')
+  t.is(database.peers.length, 0, 'the collector sends the private database to no peer')
+})
+
+test('direct: an install that names its log gets a channel for that log only', async (t) => {
+  const { net, collector, send } = await startTotals(t, 3)
+  for (let i = 0; i < 3; i++) await send(i, sample({}))
+
+  const install = await createInstall(t, net)
+  const saved = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
+  await install.join()
+  await install.sample({ firewalled: true })
+  await install.connect()
+  await saved
+
+  t.is(install.offered.length, 0, 'no other core is offered to it')
+})
+
+test('direct: a peer that names no log gets no channel', async (t) => {
+  const { net, send } = await startTotals(t, 3)
+  for (let i = 0; i < 3; i++) await send(i, sample({}))
+
+  const store = new Corestore(await tmp(t))
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  const offered = []
+  swarm.on('connection', (connection) => {
+    store.replicate(connection)
+    connection.userData.pair({ protocol: 'hypercore/alpha' }, (id) => offered.push(id))
+  })
+  t.teardown(async () => {
+    await swarm.destroy()
+    await store.close()
+  })
+  swarm.join(topic(net.fields.referrer), { server: false, client: true })
+  await swarm.flush()
+  t.is(swarm.connections.size, 1, 'connected to the collector')
+
+  await send(0, sample({})) // time for the collector to offer its cores
+  t.is(offered.length, 0, 'no core is offered to it')
+})
+
+test('direct: after close, the collector is not on the topic and takes no connection', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const collector = await startCollector(t, net)
+  await collector.close()
+
+  const dht = new DHT({ bootstrap: net.bootstrap })
+  t.teardown(() => dht.destroy())
+
+  const found = []
+  for await (const { peers } of dht.lookup(topic(net.fields.referrer))) found.push(...peers)
+  t.is(found.length, 0, 'not on the topic')
+
+  // The swarm is still open
+  const socket = dht.connect(collector.swarm.keyPair.publicKey)
+  socket.on('error', () => {}) // closes while in use
+  await new Promise((resolve) => socket.once('open', resolve))
+  t.is(collector.swarm.listenerCount('connection'), 0, 'no listener for the new connection')
 })
 
 test('two collectors at one blind peer get all samples', async (t) => {
@@ -1819,9 +1873,13 @@ async function createInstall(t, net, collectorPublicKey = net.fields.collectorPu
     onpeeractive: (peer, session) =>
       session.announce(peer, [{ key: core.key, length: core.length }])
   })
+  // The discovery keys of the cores that a peer offers and the install does
+  // not have
+  const offered = []
   swarm.on('connection', (connection) => {
     store.replicate(connection)
     wakeup.addStream(connection)
+    connection.userData.pair({ protocol: 'hypercore/alpha' }, (id) => offered.push(id))
   })
 
   t.teardown(async () => {
@@ -1835,6 +1893,7 @@ async function createInstall(t, net, collectorPublicKey = net.fields.collectorPu
   return {
     core,
     key: core.key,
+    offered,
     seal,
     join(secret = appSecret) {
       const proof = entry.createProof(crypto.keyPair(secret), referrer, core.key)

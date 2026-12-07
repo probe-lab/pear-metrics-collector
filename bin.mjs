@@ -101,10 +101,10 @@ try {
 
 // Opens the store as workers/main.js does. A running collector has it locked.
 async function readToken(token) {
-  const store = new Corestore(path.join(dir, 'pear-runtime', 'corestore'))
+  const store = new Corestore(path.join(dir, 'app-storage'))
 
   try {
-    return await Collector.readToken(store.namespace('collector'), token)
+    return await Collector.readToken(store, token)
   } catch (err) {
     throw new Error(`cannot open the storage, stop the collector first (${err.message})`)
   } finally {

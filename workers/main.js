@@ -52,8 +52,11 @@ pear.updater.on('updating', () => pipe.write('updating'))
 pear.updater.on('updated', () => pipe.write('updated'))
 pear.on('minver-required', () => pipe.write('minver-required')) // for mobile store update notification
 
+// Not in the store of the updater: with updates on, that one is replicated
+// with each connection of the swarm
+const collectorStore = new Corestore(path.join(updaterConfig.dir, 'app-storage'))
 const { token, collectorSecretKey } = Keys.load(updaterConfig.dir)
-const collector = new Collector(store.namespace('collector'), {
+const collector = new Collector(collectorStore, {
   swarm,
   token,
   collectorSecretKey
@@ -70,6 +73,7 @@ goodbye(async () => {
   await swarm.destroy()
   await pear.close()
   await store.close()
+  await collectorStore.close()
 })
 
 pipe.on('data', async (data) => {
