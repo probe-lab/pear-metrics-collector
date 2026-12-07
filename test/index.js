@@ -110,6 +110,45 @@ test('ignores bad entries from a member', async (t) => {
   t.alike(values, [{ type: 'sample', firewalled: false, last: true }])
 })
 
+test('accepts and counts an install with a public token', async (t) => {
+  const net = await createNetwork(t, false)
+  const { collector, installs, send } = await startTotals(t, 1, { net })
+
+  await send(0, sample({ game: true }))
+  await collector.summarize()
+
+  t.ok(await collector.install(installs[0].key), 'saved')
+  t.is((await total(collector)).installs, 1)
+})
+
+test('rejects entries of the wrong kind, sealed and public', async (t) => {
+  for (const sealed of [true, false]) {
+    const name = sealed ? 'sealed' : 'public'
+    const net = await createNetwork(t, sealed)
+    const collector = await startCollector(t, net)
+    const wrong = sealed ? null : net.collectorKeyPair.publicKey
+
+    const install = await createInstall(t, net, wrong)
+    await install.join()
+    const rejected = waitFor(collector, 'reject', (key) => b4a.equals(key, install.key))
+    await install.send()
+    await rejected
+    t.is(await collector.install(install.key), null, `${name}: install not saved`)
+
+    const member = await createInstall(t, net)
+    await member.join()
+    await member.core.append(entry.seal({ type: 'sample', n: 1 }, member.key, wrong))
+    await member.sample({ n: 2 })
+
+    const values = []
+    collector.on('sample', (key, value) => values.push(value))
+    const last = waitFor(collector, 'sample', (key, value) => value.n === 2)
+    await member.send()
+    await last
+    t.alike(values, [{ type: 'sample', n: 2 }], `${name}: sample of a member not read`)
+  }
+})
+
 test('saves an accepted install and its latest sample', async (t) => {
   const net = await createNetwork(t)
   const collector = await startCollector(t, net)
@@ -679,6 +718,13 @@ test('keys: create makes a token the collector can use', async (t) => {
   t.alike(entry.unseal(sealed, fields.referrer, keyPair), { type: 'sample' }, 'key pair matches')
 })
 
+test('keys: create makes a public token without the collector key', (t) => {
+  const { token, collectorSecretKey } = Keys.create([crypto.randomBytes(32)], false)
+
+  t.is(Token.decode(token).collectorPublicKey, null)
+  t.is(collectorSecretKey.byteLength, 32, 'the key pair is made in the two scenarios')
+})
+
 test('keys: save and load', async (t) => {
   const dir = await tmp(t)
   const keys = Keys.create([crypto.randomBytes(32)])
@@ -694,6 +740,11 @@ test('keys: save never overwrites keys', async (t) => {
   Keys.save(dir, keys)
 
   t.exception(() => Keys.save(dir, Keys.create([crypto.randomBytes(32)])), /already has keys/)
+  t.exception(
+    () => Keys.save(dir, Keys.create([crypto.randomBytes(32)], false)),
+    /already has keys/,
+    'other scenario'
+  )
   t.alike(Keys.load(dir), keys, 'old keys kept')
 })
 
@@ -1474,7 +1525,7 @@ async function rawBlocks(store, autobee) {
   return text
 }
 
-async function createNetwork(t) {
+async function createNetwork(t, sealed = true) {
   const testnet = await createTestnet(3)
   const blindPeer = new BlindPeer(await tmp(t), { bootstrap: testnet.bootstrap })
   await blindPeer.listen()
@@ -1483,7 +1534,7 @@ async function createNetwork(t) {
   const fields = {
     referrer: crypto.keyPair().publicKey,
     appSecret: crypto.randomBytes(32),
-    collectorPublicKey: collectorKeyPair.publicKey,
+    collectorPublicKey: sealed ? collectorKeyPair.publicKey : null,
     blindPeers: [blindPeer.publicKey]
   }
 
@@ -1552,8 +1603,8 @@ async function startCollector(t, net, { store = null, ready = true, interval } =
 }
 
 // An install as pear-metrics will write it, sent to the blind peer by hand
-async function createInstall(t, net) {
-  const { referrer, appSecret, collectorPublicKey, blindPeers } = net.fields
+async function createInstall(t, net, collectorPublicKey = net.fields.collectorPublicKey) {
+  const { referrer, appSecret, blindPeers } = net.fields
   const store = new Corestore(await tmp(t))
   const core = store.get({ name: 'metrics' })
   await core.ready()

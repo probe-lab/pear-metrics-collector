@@ -11,6 +11,7 @@ import pkg from './package.json'
 import App from './app.js'
 import Collector from './lib/collector.js'
 import Keys from './lib/keys.js'
+import Token from 'pear-metrics/lib/token.js'
 
 const appName = pkg.productName || pkg.name
 const isDev = path.basename(Bare.argv[0]) === (isWindows ? 'bare.exe' : 'bare')
@@ -21,6 +22,7 @@ const cmd = command(
   flag('--storage <dir>', 'custom storage directory'),
   flag('--no-updates', 'disable OTA updates for this run'),
   flag('--init', 'create the keys for a new app and print its tokens'),
+  flag('--public', 'with --init: everyone with the app token can read the samples'),
   flag('--tokens', 'print the tokens again'),
   flag('--blind-peer <key>', 'blind peer key for --init, can be given more than once').multiple(),
   flag('--bootstrap <nodes>', 'DHT bootstrap nodes as host:port,host:port (for a test network)')
@@ -35,7 +37,8 @@ const dir = storage || path.join(os.tmpdir(), 'pear', appName)
 
 try {
   if (cmd.flags.init) {
-    const keys = Keys.create((cmd.flags.blindPeer || []).map((key) => IdEnc.decode(key)))
+    const blindPeers = (cmd.flags.blindPeer || []).map((key) => IdEnc.decode(key))
+    const keys = Keys.create(blindPeers, !cmd.flags.public)
     Keys.save(dir, keys)
     console.log(`Keys saved in ${dir}.`)
   }
@@ -44,6 +47,8 @@ try {
 
   if (cmd.flags.init || cmd.flags.tokens) {
     const read = await readToken(token)
+    const scenario = Token.decode(token).collectorPublicKey === null ? 'public' : 'sealed'
+    console.log(`\nScenario: ${scenario}`)
     console.log(`\nApp token, goes into the app:\n\n${token}`)
     console.log(`\nRead token, for dashboards:\n\n${read}`)
     Bare.exit()

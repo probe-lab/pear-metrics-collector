@@ -45,6 +45,21 @@ npm start -- --storage ./collector --init --blind-peer <blind peer key>
 | App token  | The app    | What an install needs to send its samples                        |
 | Read token | Dashboards | Read access to the totals. It cannot be taken back from a holder |
 
+The app token sets one of two scenarios. Without `--public` it is sealed. Add `--public` to `--init` for the public scenario:
+
+```sh
+npm start -- --storage ./collector --init --public --blind-peer <blind peer key>
+```
+
+|                           | Sealed (default)            | Public                      |
+| ------------------------- | --------------------------- | --------------------------- |
+| Samples in an install log | Sealed to the collector key | Plain                       |
+| Who can read the samples  | The collector               | Everyone with the app token |
+
+`--init` and `--tokens` print the scenario. The app token is in each copy of the app, so a change of scenario needs new keys and a new release of the app. A second `--init` in the same storage directory is refused.
+
+In the public scenario, the app must tell its users that everyone with the app token can read their samples, and count totals from the samples of all installs. The shared database is encrypted in the two scenarios.
+
 The read token has the key of the shared database, the key that decrypts it, and the blind peers. The collector puts the shared database on these blind peers, so a holder of the read token can get the totals from them while the collector is offline. The blind peers cannot read it. No command takes a read token yet.
 
 To print both tokens again, stop the collector and run:
@@ -119,7 +134,7 @@ A row depends only on the install's log, so a sample that is read twice makes th
 
 ### Try it locally
 
-`npm run dev:network` starts a test network and a blind peer on this machine and prints the commands to run next. `npm run dev:install -- <app token> <bootstrap>` starts a fake install that sends a sample every 5 seconds.
+`npm run dev:network` starts a test network and a blind peer on this machine and prints the commands to run next. `npm run dev:install -- <app token> <bootstrap>` starts a fake install that sends a sample every 5 seconds. Add `--public` to the `--init` command to try the public scenario.
 
 An app that sends over the public DHT, such as `snake`, cannot reach a local test network. For it, run `npm run dev:network -- --public`: this starts only the blind peer, on the public DHT. Leave out the bootstrap nodes in the other commands.
 
