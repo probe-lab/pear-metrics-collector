@@ -51,7 +51,7 @@ npm start -- --storage ./collector --init --blind-peer <blind peer key>
 npm start -- --storage ./collector --init
 ```
 
-The collector announces itself on a DHT topic that is made from the app token. An install that connects to it there gives it its log directly. With blind peers in the app token, installs also put their logs on the blind peers, and the collector reads from them what it missed while it was offline. [pear-metrics] sends to the blind peers only for now, so an app needs at least one.
+The collector announces itself on a DHT topic that is made from the app token. An install that connects to it there gives it its log directly. [pear-metrics] connects to three collectors at most. With blind peers in the app token, installs also put their logs on the blind peers, and the collector reads from them what it missed while it was offline.
 
 The app token sets one of two scenarios. Without `--public` it is sealed. Add `--public` to `--init` for the public scenario:
 

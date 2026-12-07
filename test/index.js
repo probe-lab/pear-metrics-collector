@@ -13,6 +13,7 @@ const Hyperswarm = require('hyperswarm')
 const createTestnet = require('hyperdht/testnet')
 const Wakeup = require('protomux-wakeup')
 const z32 = require('z32')
+const PearMetrics = require('pear-metrics')
 const entry = require('pear-metrics/lib/entry')
 const Token = require('pear-metrics/lib/token')
 const topic = require('pear-metrics/lib/topic')
@@ -326,6 +327,35 @@ test('direct: after a restart, goes on with an install that connects again', asy
   t.ok(await waitUntil(() => seen.length >= 2), 'the missed sample and a new one')
   t.alike(seen, [2, 3], 'no sample read twice')
   t.is(accepts, 0, 'the saved install is not checked again')
+})
+
+test('direct: reads the samples of a pear-metrics install, with no blind peer', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const collector = await startCollector(t, net)
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  const metrics = new PearMetrics({
+    swarms: { game: swarm },
+    version: '1.0.0',
+    storage: (await tmp(t)) + '/pear-metrics',
+    token: net.token,
+    interval: 100
+  })
+  t.teardown(async () => {
+    await metrics.close()
+    await swarm.destroy()
+  })
+
+  const seen = []
+  collector.on('sample', (key, value) => {
+    if (b4a.equals(key, metrics.key)) seen.push(value)
+  })
+  await metrics.enable()
+
+  t.ok(await waitUntil(() => seen.length >= 2), 'the first sample and a later one')
+  t.ok(
+    seen.every((value) => value.dht.game.sends),
+    'sent over the node of the swarm'
+  )
 })
 
 test('direct: a peer without the key of the private database cannot download it', async (t) => {
