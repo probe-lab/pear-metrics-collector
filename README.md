@@ -4,7 +4,7 @@
 
 A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. It is the only writer of the app's metrics database. The install side is [pear-metrics].
 
-This package is in early development. It announces itself on a DHT topic of the app, so installs can connect to it. If the app token has blind peers, it also finds installs there. It checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database and puts that database on the blind peers, if there are any. There is no command yet that reads it on another machine. It is built on the [hello-pear-bare] template:
+This package is in early development. It announces itself on a DHT topic of the app, so installs can connect to it. If the app token has blind peers, it also finds installs there. If the app has more collectors, it connects to them on the topic and copies the install logs that it misses. It checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database and puts that database on the blind peers, if there are any. There is no command yet that reads it on another machine. It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -14,6 +14,7 @@ This package is in early development. It announces itself on a DHT topic of the 
 ## Table of Contents
 
 - [Usage](#usage)
+  - [Several collectors](#several-collectors)
   - [Try it locally](#try-it-locally)
 - [Related Repositories](#related-repositories)
 - [OS Support](#os-support)
@@ -59,10 +60,11 @@ The app token sets one of two scenarios. Without `--public` it is sealed. Add `-
 npm start -- --storage ./collector --init --public --blind-peer <blind peer key>
 ```
 
-|                           | Sealed (default)            | Public                      |
-| ------------------------- | --------------------------- | --------------------------- |
-| Samples in an install log | Sealed to the collector key | Plain                       |
-| Who can read the samples  | The collector               | Everyone with the app token |
+|                                            | Sealed (default)                    | Public                      |
+| ------------------------------------------ | ----------------------------------- | --------------------------- |
+| Samples in an install log                  | Sealed to the collector key         | Plain                       |
+| Who can read the samples                   | The collector                       | Everyone with the app token |
+| Who gets the list of logs from a collector | Collectors with the same secret key | Everyone with the app token |
 
 `--init` and `--tokens` print the scenario. The app token is in each copy of the app, so a change of scenario needs new keys and a new release of the app. A second `--init` in the same storage directory is refused.
 
@@ -140,11 +142,27 @@ The totals come from three kinds of rows:
 
 A row depends only on the install's log, so a sample that is read twice makes the same row again. If a sample is bad, the next one makes up for it. A late sample corrects the total. Samples more than 24 hours late are not counted, so older rows are removed. This does not free disk space, because the database only grows.
 
+### Several collectors
+
+More than one collector can run for one app. An install connects to three collectors at most, so a collector does not get each install directly. The collectors find each other on the topic of the app. Each collector tells the others which install logs it accepted, and they copy the entries that they miss. A collector that starts later also gets the installs that stopped before it started, if one other collector is online.
+
+A second collector needs a copy of `collector.json` from the first one, and its own storage directory:
+
+```sh
+mkdir ./collector-2
+cp ./collector/collector.json ./collector-2/
+npm start -- --storage ./collector-2
+```
+
+Copy only this file, not the rest of the storage directory, and do not run `--init` again: that makes keys for a new app. The file holds the collector secret key, so keep it private. In the sealed scenario, a collector gives its list of logs only to collectors with this key.
+
+The collectors do not share one totals database yet. Each collector has its own totals database and its own read token, and a dashboard reads the totals of one collector.
+
 ### Try it locally
 
 `npm run dev:network` starts a test network and a blind peer on this machine and prints the commands to run next. `npm run dev:install -- <app token> <bootstrap>` starts a fake install that sends a sample every 5 seconds. Add `--public` to the `--init` command to try the public scenario.
 
-To try a collector with no blind peer, run `npm run dev:network -- --no-blind-peer`. It starts the test network only. The fake install then needs `--direct` at the end of its command: it looks up the topic and connects to the collector. With a blind peer, `--direct` makes it send on the two paths.
+To try a collector with no blind peer, run `npm run dev:network -- --no-blind-peer`. It starts the test network only. The fake install then needs `--direct` at the end of its command: it looks up the topic and connects to the collectors that it finds. With a blind peer, `--direct` makes it send on the two paths. To try several collectors, copy `collector.json` to a second storage directory and start a collector there with the same `--bootstrap`.
 
 An app that sends over the public DHT, such as `snake`, cannot reach a local test network. For it, run `npm run dev:network -- --public`: this starts only the blind peer, on the public DHT. Leave out the bootstrap nodes in the other commands.
 

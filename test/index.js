@@ -589,6 +589,226 @@ test('two collectors at one blind peer get all samples', async (t) => {
   }
 })
 
+test('collectors: one that starts later gets an install that stopped from another one', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const first = await startCollector(t, net)
+  const install = await createInstall(t, net)
+
+  const last = waitFor(first, 'sample', (key, value) => value.n === 5)
+  await install.join()
+  for (let n = 1; n <= 5; n++) await install.sample({ n })
+  await install.connect()
+  await last
+  await install.close()
+
+  const late = await startCollector(t, net, { ready: false })
+  const seen = []
+  late.on('sample', (key, value) => seen.push(value.n))
+  await late.ready()
+
+  t.ok(await waitUntil(() => seen.length >= 5), 'it reads the samples')
+  t.alike(seen, [1, 2, 3, 4, 5])
+  t.ok(await late.install(install.key), 'saved')
+})
+
+test('collectors: sealed, a peer without the collector secret key gets no list and no log', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const collector = await startCollector(t, net)
+  const install = await createInstall(t, net)
+  const saved = waitFor(collector, 'sample', (key, value) => value.n === 1)
+  await install.join()
+  await install.sample({ n: 1 })
+  await install.connect()
+  await saved
+
+  // The keys that the app token gives: the one of the session of the
+  // installs, and the one of the session of the collectors in the public
+  // scenario
+  const { referrer } = net.fields
+  const keys = [
+    referrer,
+    crypto.hash([b4a.from('pear-metrics/collectors-session'), referrer]),
+    crypto.randomBytes(32)
+  ]
+
+  const store = new Corestore(await tmp(t))
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  const wakeup = new Wakeup()
+  const named = []
+  const sessions = keys.map((key) =>
+    wakeup.session(key, { onannounce: (logs) => named.push(...logs) })
+  )
+  const offered = []
+  swarm.on('connection', (connection) => {
+    store.replicate(connection)
+    wakeup.addStream(connection)
+    connection.userData.pair({ protocol: 'hypercore/alpha' }, (id) => offered.push(id))
+  })
+  t.teardown(async () => {
+    await swarm.destroy()
+    await store.close()
+  })
+
+  // On the topic as a collector is
+  swarm.join(topic(referrer), { server: true, client: true })
+  await swarm.flush()
+  t.is(swarm.connections.size, 1, 'connected to the collector')
+  t.ok(await waitUntil(() => sessions[0].peers.length === 1), 'in the session of the installs')
+
+  const next = waitFor(collector, 'sample', (key, value) => value.n === 2)
+  await install.sample({ n: 2 }) // time for the collector to send a list
+  await next
+
+  t.is(named.length, 0, 'no log is named to it')
+  t.is(offered.length, 0, 'no core is offered to it')
+})
+
+test('collectors: public, a peer with only the app token gets the list', async (t) => {
+  const net = await createNetwork(t, { sealed: false, direct: true })
+  const collector = await startCollector(t, net)
+  const install = await createInstall(t, net)
+  const saved = waitFor(collector, 'sample', (key, value) => value.n === 1)
+  await install.join()
+  await install.sample({ n: 1 })
+  await install.connect()
+  await saved
+  await install.close()
+
+  // A collector of someone else: the same app token, a secret key of its own
+  const { secretKey } = crypto.encryptionKeyPair()
+  const other = await startCollector(t, net, { collectorSecretKey: secretKey, ready: false })
+  const seen = []
+  other.on('sample', (key, value) => seen.push(value.n))
+  await other.ready()
+
+  t.ok(await waitUntil(() => seen.length >= 1), 'it reads the sample of the install')
+  t.ok(await other.install(install.key), 'saved')
+})
+
+test('collectors: five get all installs when each install connects to three', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const collectors = []
+  for (let i = 0; i < 5; i++) collectors.push(await startCollector(t, net))
+
+  const samples = collectors.map(() => 0)
+  const accepts = collectors.map(() => 0)
+  for (const [i, collector] of collectors.entries()) {
+    collector.on('sample', () => samples[i]++)
+    collector.on('accept', () => accepts[i]++)
+  }
+
+  // One sample before the connect and one after it
+  for (let i = 0; i < 10; i++) {
+    const install = await createInstall(t, net)
+    await install.join()
+    await install.sample(sample({ game: true }))
+    await install.connect([0, 1, 2].map((j) => collectors[(i + j) % 5]))
+    await install.sample(sample({ game: true }))
+  }
+
+  for (const [i, collector] of collectors.entries()) {
+    await waitUntil(() => samples[i] >= 20)
+    t.is(samples[i], 20, `collector ${i} has all samples`)
+    t.is(accepts[i], 10, `collector ${i} accepted each install one time`)
+    await collector.summarize()
+  }
+
+  const totals = await rows(collectors[0].shared)
+  t.is((await total(collectors[0])).installs, 10)
+  for (const [i, collector] of collectors.entries()) {
+    t.ok(sameRows(await rows(collector.shared), totals), `collector ${i} has the same totals`)
+  }
+})
+
+test('collectors: two do not send a notice back and forth', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const first = await startCollector(t, net)
+  const second = await startCollector(t, net)
+  const install = await createInstall(t, net)
+
+  const copied = waitFor(second, 'sample', (key, value) => value.n === 1)
+  await install.join()
+  await install.sample({ n: 1 })
+  await install.connect([first])
+  await copied
+
+  const next = waitFor(second, 'sample', (key, value) => value.n === 2)
+  await install.sample({ n: 2 }) // time for a notice to come back
+  await next
+
+  t.is(first._wakeup.stats.wireAnnounce.tx, 1, 'the first names the log to the second')
+  t.is(second._wakeup.stats.wireAnnounce.tx, 0, 'the second does not name it to the first')
+})
+
+test('collectors: a list of 2,500 logs goes in three parts', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const { referrer, appSecret, collectorPublicKey } = net.fields
+  const first = await startCollector(t, net)
+  let accepts = 0
+  first.on('accept', () => accepts++)
+
+  // Many installs in one store, that name their logs in one notice
+  const store = new Corestore(await tmp(t))
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  const logs = []
+  for (let i = 0; i < 2500; i++) {
+    const core = store.get({ name: 'metrics-' + i })
+    await core.ready()
+    const proof = entry.createProof(crypto.keyPair(appSecret), referrer, core.key)
+    await core.append(entry.seal({ type: 'join', proof }, core.key, collectorPublicKey))
+    logs.push({ key: core.key, length: 1 })
+  }
+  const wakeup = new Wakeup()
+  wakeup.session(referrer, {
+    onpeeractive: (peer, session) => session.announce(peer, logs)
+  })
+  swarm.on('connection', (connection) => {
+    store.replicate(connection)
+    wakeup.addStream(connection)
+  })
+  t.teardown(async () => {
+    await swarm.destroy()
+    await store.close()
+  })
+  swarm.joinPeer(first.swarm.keyPair.publicKey)
+  t.ok(await waitUntil(() => accepts === logs.length), 'the first accepts all logs')
+
+  const second = await startCollector(t, net, { ready: false })
+  let copies = 0
+  second.on('accept', () => copies++)
+  await second.ready()
+
+  t.ok(await waitUntil(() => copies === logs.length), 'the second accepts all logs')
+  t.is(second._wakeup.stats.wireAnnounce.rx, 3, 'the list came in three parts')
+})
+
+test('collectors: a log that fails the join proof is not named to other collectors', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const first = await startCollector(t, net)
+  const second = await startCollector(t, net)
+
+  const bad = await createInstall(t, net)
+  await bad.join(crypto.randomBytes(32))
+  const rejected = waitFor(first, 'reject', (key) => b4a.equals(key, bad.key))
+  await bad.connect([first])
+  await rejected
+
+  // A member after it, to see when the notices are through
+  const install = await createInstall(t, net)
+  await install.join()
+  const accepted = waitFor(second, 'accept', (key) => b4a.equals(key, install.key))
+  await install.connect([first])
+  await accepted
+
+  const late = await startCollector(t, net)
+  const saved = () => late.install(install.key)
+  t.ok(await waitUntil(saved), 'a collector that starts later gets the member')
+
+  const id = b4a.toString(bad.key, 'hex')
+  t.absent(second.logs.has(id), 'not in a notice')
+  t.absent(late.logs.has(id), 'not in the list')
+})
+
 test('totals: counts the installs and the firewalled DHT nodes', async (t) => {
   const { collector, send } = await startTotals(t, 3)
 
@@ -2016,7 +2236,11 @@ async function createNetwork(t, { sealed = true, direct = false } = {}) {
   }
 }
 
-async function startCollector(t, net, { store = null, ready = true, interval } = {}) {
+async function startCollector(
+  t,
+  net,
+  { store = null, ready = true, interval, collectorSecretKey = net.collectorKeyPair.secretKey } = {}
+) {
   if (store === null) {
     store = new Corestore(await tmp(t))
     t.teardown(() => store.close())
@@ -2026,7 +2250,7 @@ async function startCollector(t, net, { store = null, ready = true, interval } =
   const collector = new Collector(store, {
     swarm,
     token: net.token,
-    collectorSecretKey: net.collectorKeyPair.secretKey,
+    collectorSecretKey,
     interval
   })
 
@@ -2073,11 +2297,12 @@ async function createInstall(t, net, collectorPublicKey = net.fields.collectorPu
     connection.userData.pair({ protocol: 'hypercore/alpha' }, (id) => offered.push(id))
   })
 
-  t.teardown(async () => {
+  async function close() {
     await blind.close()
     await swarm.destroy()
     await store.close()
-  })
+  }
+  t.teardown(close)
 
   const seal = (value) => entry.seal(value, core.key, collectorPublicKey)
 
@@ -2086,6 +2311,7 @@ async function createInstall(t, net, collectorPublicKey = net.fields.collectorPu
     key: core.key,
     offered,
     seal,
+    close,
     join(secret = appSecret) {
       const proof = entry.createProof(crypto.keyPair(secret), referrer, core.key)
       return core.append(seal({ type: 'join', proof }))
@@ -2096,13 +2322,18 @@ async function createInstall(t, net, collectorPublicKey = net.fields.collectorPu
     send() {
       return blind.addCore(core, { target: referrer, referrer })
     },
-    // Looks up the topic again each time. Resolves after the notice is sent,
-    // with the number of collectors it is connected to.
-    async connect() {
-      const sent = wakeup.stats.wireAnnounce.tx
-      swarm.join(topic(referrer), { server: false, client: true })
-      await swarm.flush()
-      await waitUntil(() => wakeup.stats.wireAnnounce.tx > sent)
+    // Looks up the topic again each time, or connects to the given
+    // collectors only. Resolves after the notice is sent, with the number of
+    // collectors it is connected to.
+    async connect(collectors = null) {
+      const sent = wakeup.stats.wireAnnounce.tx + (collectors === null ? 1 : collectors.length)
+      if (collectors === null) {
+        swarm.join(topic(referrer), { server: false, client: true })
+        await swarm.flush()
+      } else {
+        for (const collector of collectors) swarm.joinPeer(collector.swarm.keyPair.publicKey)
+      }
+      await waitUntil(() => wakeup.stats.wireAnnounce.tx >= sent)
       return swarm.connections.size
     }
   }
