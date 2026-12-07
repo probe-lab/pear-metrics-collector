@@ -445,6 +445,70 @@ test('direct: a peer that names no log gets no channel', async (t) => {
   t.is(offered.length, 0, 'no core is offered to it')
 })
 
+test('direct: an install and a reader work with one collector at the same time', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const token = await Collector.readToken(store, net.token)
+  const collector = await startCollector(t, net, { store })
+
+  // The reader is there first, and the database is empty
+  const reader = await createTokenReader(t, net, token)
+  t.ok(await waitUntil(() => reader.connected), 'the reader is connected to the collector')
+
+  const install = await createInstall(t, net)
+  const saved = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
+  await install.join()
+  await install.sample(sample({ game: true }))
+  t.is(await install.connect(), 1, 'the install is connected to the collector')
+  await saved
+  await collector.summarize()
+  const totals = await rows(collector.shared)
+  t.is(Object.keys(totals).length, 1)
+
+  t.ok(await waitForRows(reader, totals), 'the reader gets the total of the install')
+  t.is(install.offered.length, 0, 'no core of the database is offered to the install')
+})
+
+test('direct: a reader gets the cores of the shared database, and no other core', async (t) => {
+  const { net, collector, install, token } = await startDirectTotalsWithToken(t)
+  const database = collector.installs.core
+
+  // More entries than a reader applies one by one when it has the views
+  for (let i = 0; i < 64; i++) await collector.shared.write({ put: { ['agg/' + i]: i } })
+  const totals = await rows(collector.shared)
+
+  // A reader by hand, to see what the collector offers to it
+  const store = new Corestore(await tmp(t))
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  const offered = []
+  swarm.on('connection', (connection) => {
+    store.replicate(connection)
+    connection.userData.pair({ protocol: 'hypercore/alpha' }, (id) => offered.push(id))
+  })
+  t.teardown(async () => {
+    await swarm.destroy()
+    await store.close()
+  })
+
+  const { key, encryptionKey } = ReadToken.decode(token)
+  const reader = await createShared(t, { store, key, encryptionKey })
+
+  // It also asks for the log of the install
+  const log = store.get({ key: install.key })
+  await log.ready()
+
+  swarm.join(reader.autobee.discoveryKey, { server: false, client: true })
+  await swarm.flush()
+  t.is(swarm.connections.size, 1, 'connected to the collector')
+
+  t.ok(await waitForRows(reader, totals), 'it gets the totals')
+  t.ok(reader.autobee.stats.fastForwards > 0, 'from the views, not entry by entry')
+  t.is(offered.length, 0, 'no other core is offered to it')
+  t.is(log.peers.length, 0, 'not the install log that it asks for')
+  t.is(database.peers.length, 0, 'the collector sends the private database to no peer')
+})
+
 test('direct: after close, the collector is not on the topic and takes no connection', async (t) => {
   const net = await createNetwork(t, { direct: true })
   const collector = await startCollector(t, net)
@@ -457,11 +521,42 @@ test('direct: after close, the collector is not on the topic and takes no connec
   for await (const { peers } of dht.lookup(topic(net.fields.referrer))) found.push(...peers)
   t.is(found.length, 0, 'not on the topic')
 
+  const database = collector.shared.autobee.discoveryKey
+  for await (const { peers } of dht.lookup(database)) found.push(...peers)
+  t.is(found.length, 0, 'not on the topic of the shared database')
+
   // The swarm is still open
   const socket = dht.connect(collector.swarm.keyPair.publicKey)
   socket.on('error', () => {}) // closes while in use
   await new Promise((resolve) => socket.once('open', resolve))
   t.is(collector.swarm.listenerCount('connection'), 0, 'no listener for the new connection')
+})
+
+test('direct: after close, a peer that is still connected gets no core of the shared database', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const collector = await startCollector(t, net)
+  const { key } = collector.shared
+
+  const store = new Corestore(await tmp(t))
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  swarm.on('connection', (connection) => store.replicate(connection))
+  t.teardown(async () => {
+    await swarm.destroy()
+    await store.close()
+  })
+  swarm.join(collector.shared.autobee.discoveryKey, { server: false, client: true })
+  await swarm.flush()
+  await waitUntil(() => collector.swarm.connections.size === 1)
+
+  await collector.close()
+
+  // The swarm is still open, and so is the connection. The peer asks now.
+  const [connection] = swarm.connections
+  const log = store.get({ key })
+  await log.ready()
+
+  t.absent(await waitUntil(() => log.peers.length > 0, 1000), 'no core of the shared database')
+  t.absent(connection.destroyed, 'no error: the connection is still open')
 })
 
 test('two collectors at one blind peer get all samples', async (t) => {
@@ -1500,7 +1595,8 @@ test('reader: says when the collector changes a total', async (t) => {
 })
 
 test('reader: finds the database when a blind peer in the token does not answer', async (t) => {
-  const { net, token, totals } = await startTotalsWithToken(t)
+  const { net, collector, token, totals } = await startTotalsWithToken(t)
+  await collector.close() // or the reader gets the database from the collector
   const fields = ReadToken.decode(token)
   const other = ReadToken.encode({
     ...fields,
@@ -1512,7 +1608,8 @@ test('reader: finds the database when a blind peer in the token does not answer'
 })
 
 test('reader: connects again after it loses the blind peer', async (t) => {
-  const { net, collector, send, token, totals } = await startTotalsWithToken(t)
+  const { net, collector, token, totals } = await startTotalsWithToken(t)
+  await collector.close() // or the reader has a connection to the collector too
   const reader = await createTokenReader(t, net, token, { backoff: [50] })
   t.absent(reader.connected, 'not while it opens')
 
@@ -1525,12 +1622,7 @@ test('reader: connects again after it loses the blind peer', async (t) => {
   await lost
   t.absent(reader.connected)
 
-  await send(0, sample({ game: false }))
-  await collector.summarize()
-  const changed = await rows(collector.shared)
-  t.unlike(changed, totals)
-
-  t.ok(await waitForRows(reader, changed), 'a total from after the loss')
+  await waitFor(reader, 'connect', () => true)
   t.ok(reader.connected)
 })
 
@@ -1552,6 +1644,54 @@ test('reader: a new token in the same store reads the database of that token', a
 
   const again = await createTokenReader(t, old.net, old.token, { store })
   t.alike(await rows(again), old.totals, 'the old one is still there')
+})
+
+test('reader: gets the totals from the collector when the token has no blind peer', async (t) => {
+  const { net, collector, install, token, totals } = await startDirectTotalsWithToken(t)
+  const reader = await createTokenReader(t, net, token)
+  t.ok(await waitForRows(reader, totals))
+  t.ok(reader.connected)
+
+  let seen = Promise.resolve(null)
+  reader.on('update', () => {
+    seen = seen.then(() => rows(reader))
+  })
+
+  const saved = waitFor(collector, 'sample', (key, value) => value.n === 2)
+  await install.sample({ ...sample({ game: false }), n: 2 })
+  await saved
+  await collector.summarize()
+  const changed = await rows(collector.shared)
+  t.unlike(changed, totals)
+
+  t.ok(await waitUntil(async () => sameRows(await seen, changed)))
+})
+
+test('reader: finds the collector again after it restarts with a new key', async (t) => {
+  const { net, store, collector, install, token, totals } = await startDirectTotalsWithToken(t)
+  const reader = await createTokenReader(t, net, token, { backoff: [50] })
+  t.ok(await waitForRows(reader, totals))
+
+  const lost = waitFor(reader, 'disconnect', () => true)
+  await collector.close()
+  await collector.swarm.destroy() // the next start has a new swarm, with a new key
+  await lost
+  t.absent(reader.connected)
+
+  // Away for longer than a lookup takes, so one finds no collector
+  await new Promise((resolve) => setTimeout(resolve, 300))
+
+  const second = await startCollector(t, net, { store })
+  const saved = waitFor(second, 'sample', (key, value) => value.n === 2)
+  await install.sample({ ...sample({ game: false }), n: 2 })
+  await install.connect()
+  await saved
+  await second.summarize()
+  const changed = await rows(second.shared)
+  t.unlike(changed, totals)
+
+  t.ok(await waitForRows(reader, changed), 'a total from after the restart')
+  t.ok(reader.connected)
 })
 
 test('reader: closes without being opened', async (t) => {
@@ -1704,6 +1844,27 @@ async function startTotalsWithToken(t, value = sample({ game: true })) {
   await waitForRows(await createBlindPeerReader(t, net, keys), totals)
 
   return { net, collector, send, token, totals }
+}
+
+// A collector with one total and no blind peer, and its read token. The
+// install is connected to the collector.
+async function startDirectTotalsWithToken(t) {
+  const net = await createNetwork(t, { direct: true })
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const token = await Collector.readToken(store, net.token)
+
+  const collector = await startCollector(t, net, { store })
+  const install = await createInstall(t, net)
+  const saved = waitFor(collector, 'sample', (key, value) => value.n === 1)
+  await install.join()
+  await install.sample({ ...sample({ game: true }), n: 1 })
+  await install.connect()
+  await saved
+  await collector.summarize()
+  const totals = await rows(collector.shared)
+
+  return { net, store, collector, install, token, totals }
 }
 
 // A dashboard on another machine: all it has is the read token

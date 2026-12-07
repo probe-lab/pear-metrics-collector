@@ -68,7 +68,7 @@ npm start -- --storage ./collector --init --public --blind-peer <blind peer key>
 
 In the public scenario, the app must tell its users that everyone with the app token can read their samples, and count totals from the samples of all installs. The shared database is encrypted in the two scenarios.
 
-The read token has the key of the shared database, the key that decrypts it, and the blind peers. The collector puts the shared database on these blind peers, so a holder of the read token can get the totals from them while the collector is offline. The blind peers cannot read it. With no blind peer, the read token lists none and the collector puts the shared database nowhere else. No command takes a read token yet.
+The read token has the key of the shared database, the key that decrypts it, and the blind peers. The collector puts the shared database on these blind peers, so a holder of the read token can get the totals from them while the collector is offline. The blind peers cannot read it. The collector also announces itself on a DHT topic that is made from the key of the shared database. A holder of the read token that connects to it there gets the totals from the collector. With no blind peer, the read token lists none, and a holder gets new totals only while the collector is online. No command takes a read token yet.
 
 To print both tokens again, stop the collector and run:
 
