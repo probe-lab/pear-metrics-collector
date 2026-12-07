@@ -4,7 +4,7 @@
 
 A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. It is the only writer of the app's metrics database. The install side is [pear-metrics].
 
-This package is in early development. It finds installs, checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database and puts that database on the blind peers. There is no command yet that reads it on another machine. It is built on the [hello-pear-bare] template:
+This package is in early development. It announces itself on a DHT topic of the app, so installs can connect to it. If the app token has blind peers, it also finds installs there. It checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database and puts that database on the blind peers, if there are any. There is no command yet that reads it on another machine. It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -45,6 +45,14 @@ npm start -- --storage ./collector --init --blind-peer <blind peer key>
 | App token  | The app    | What an install needs to send its samples                        |
 | Read token | Dashboards | Read access to the totals. It cannot be taken back from a holder |
 
+`--blind-peer` can be given more than once. It can also be left out:
+
+```sh
+npm start -- --storage ./collector --init
+```
+
+The collector announces itself on a DHT topic that is made from the app token. An install that connects to it there gives it its log directly. With blind peers in the app token, installs also put their logs on the blind peers, and the collector reads from them what it missed while it was offline. [pear-metrics] sends to the blind peers only for now, so an app needs at least one.
+
 The app token sets one of two scenarios. Without `--public` it is sealed. Add `--public` to `--init` for the public scenario:
 
 ```sh
@@ -60,7 +68,7 @@ npm start -- --storage ./collector --init --public --blind-peer <blind peer key>
 
 In the public scenario, the app must tell its users that everyone with the app token can read their samples, and count totals from the samples of all installs. The shared database is encrypted in the two scenarios.
 
-The read token has the key of the shared database, the key that decrypts it, and the blind peers. The collector puts the shared database on these blind peers, so a holder of the read token can get the totals from them while the collector is offline. The blind peers cannot read it. No command takes a read token yet.
+The read token has the key of the shared database, the key that decrypts it, and the blind peers. The collector puts the shared database on these blind peers, so a holder of the read token can get the totals from them while the collector is offline. The blind peers cannot read it. With no blind peer, the read token lists none and the collector puts the shared database nowhere else. No command takes a read token yet.
 
 To print both tokens again, stop the collector and run:
 
@@ -135,6 +143,8 @@ A row depends only on the install's log, so a sample that is read twice makes th
 ### Try it locally
 
 `npm run dev:network` starts a test network and a blind peer on this machine and prints the commands to run next. `npm run dev:install -- <app token> <bootstrap>` starts a fake install that sends a sample every 5 seconds. Add `--public` to the `--init` command to try the public scenario.
+
+To try a collector with no blind peer, run `npm run dev:network -- --no-blind-peer`. It starts the test network only. The fake install then needs `--direct` at the end of its command: it looks up the topic and connects to the collector. With a blind peer, `--direct` makes it send on the two paths.
 
 An app that sends over the public DHT, such as `snake`, cannot reach a local test network. For it, run `npm run dev:network -- --public`: this starts only the blind peer, on the public DHT. Leave out the bootstrap nodes in the other commands.
 

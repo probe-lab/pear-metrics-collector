@@ -54,7 +54,7 @@ pear.on('minver-required', () => pipe.write('minver-required')) // for mobile st
 
 const { token, collectorSecretKey } = Keys.load(updaterConfig.dir)
 const collector = new Collector(store.namespace('collector'), {
-  dht: swarm.dht,
+  swarm,
   token,
   collectorSecretKey
 })

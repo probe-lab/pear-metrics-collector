@@ -9,10 +9,13 @@ const BlindPeering = require('blind-peering')
 const Corestore = require('corestore')
 const DHT = require('hyperdht')
 const Hyperbee = require('hyperbee2')
+const Hyperswarm = require('hyperswarm')
 const createTestnet = require('hyperdht/testnet')
+const Wakeup = require('protomux-wakeup')
 const z32 = require('z32')
 const entry = require('pear-metrics/lib/entry')
 const Token = require('pear-metrics/lib/token')
+const topic = require('pear-metrics/lib/topic')
 const Collector = require('../lib/collector')
 const Keys = require('../lib/keys')
 const ReadToken = require('../lib/read-token')
@@ -111,7 +114,7 @@ test('ignores bad entries from a member', async (t) => {
 })
 
 test('accepts and counts an install with a public token', async (t) => {
-  const net = await createNetwork(t, false)
+  const net = await createNetwork(t, { sealed: false })
   const { collector, installs, send } = await startTotals(t, 1, { net })
 
   await send(0, sample({ game: true }))
@@ -124,7 +127,7 @@ test('accepts and counts an install with a public token', async (t) => {
 test('rejects entries of the wrong kind, sealed and public', async (t) => {
   for (const sealed of [true, false]) {
     const name = sealed ? 'sealed' : 'public'
-    const net = await createNetwork(t, sealed)
+    const net = await createNetwork(t, { sealed })
     const collector = await startCollector(t, net)
     const wrong = sealed ? null : net.collectorKeyPair.publicKey
 
@@ -225,6 +228,186 @@ test('after a restart, goes on with every saved install from its last sample', a
     'no sample read twice'
   )
   t.is(accepts, 0, 'saved installs are not checked again')
+})
+
+test('direct: reads the samples of an install that connects to it, with no blind peer', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const collector = await startCollector(t, net)
+  const install = await createInstall(t, net)
+
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
+  const first = waitFor(collector, 'sample', (key, value) => value.n === 1)
+  await install.join()
+  await install.sample({ n: 1 })
+  await install.connect()
+  await accepted
+  await first
+
+  const second = waitFor(collector, 'sample', (key, value) => value.n === 2)
+  await install.sample({ n: 2 })
+  const [key] = await second
+  t.alike(key, install.key, 'a sample from after the connect')
+})
+
+test('direct: rejects an install without a valid proof, and reads no further', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const collector = await startCollector(t, net, { store })
+  const install = await createInstall(t, net)
+  await install.join(crypto.randomBytes(32))
+  await install.sample({ firewalled: true })
+
+  const rejected = waitFor(collector, 'reject', (key) => b4a.equals(key, install.key))
+  await install.connect()
+  await rejected
+
+  const core = store.get({ key: install.key })
+  await core.ready()
+  t.absent(await core.has(1), 'later entries not downloaded')
+  t.is(await collector.install(install.key), null, 'not saved')
+  await core.close()
+})
+
+test('direct: an install that also sends to the blind peer is read one time', async (t) => {
+  const net = await createNetwork(t)
+  const collector = await startCollector(t, net)
+  const install = await createInstall(t, net)
+
+  const seen = []
+  let accepts = 0
+  collector.on('sample', (key, value) => seen.push(value.n))
+  collector.on('accept', () => accepts++)
+
+  const first = waitFor(collector, 'sample', (key, value) => value.n === 1)
+  await install.join()
+  await install.sample({ ...sample({}, requests(10, 1)), n: 1 })
+  await install.send()
+  await first
+
+  // The collector has the log from the blind peer, and gets a second notice
+  t.is(await install.connect(), 1, 'connected to the collector')
+  const second = waitFor(collector, 'sample', (key, value) => value.n === 2)
+  await install.sample({ ...sample({}, requests(15, 1)), n: 2 })
+  await second
+  await collector.summarize()
+
+  t.alike(seen, [1, 2], 'each entry one time')
+  t.is(accepts, 1)
+  t.alike((await total(collector)).dht.game.requests, { responses: 15, timeouts: 1 })
+})
+
+test('direct: after a restart, goes on with an install that connects again', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const install = await createInstall(t, net)
+  await install.join()
+
+  const first = await startCollector(t, net, { store })
+  const sample = waitFor(first, 'sample', (key, value) => value.n === 1)
+  await install.sample({ n: 1 })
+  await install.connect()
+  await sample
+  await first.close()
+  await first.swarm.destroy() // the next start has a new swarm, with a new key
+
+  // While the collector is down
+  await install.sample({ n: 2 })
+
+  const second = await startCollector(t, net, { store })
+  const seen = []
+  let accepts = 0
+  second.on('sample', (key, value) => seen.push(value.n))
+  second.on('accept', () => accepts++)
+  await install.connect()
+  await install.sample({ n: 3 })
+
+  t.ok(await waitUntil(() => seen.length >= 2), 'the missed sample and a new one')
+  t.alike(seen, [2, 3], 'no sample read twice')
+  t.is(accepts, 0, 'the saved install is not checked again')
+})
+
+test('direct: a peer without the key of the private database cannot download it', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const collector = await startCollector(t, net)
+  const install = await createInstall(t, net)
+  const saved = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
+  await install.join()
+  await install.sample({ n: 1 })
+  await install.connect()
+  await saved
+
+  const database = collector.installs.core
+  t.ok(database.length > 0, 'the private database has rows')
+
+  // A peer with the app token: it finds the collector on the topic, and the
+  // collector replicates its store with it
+  const store = new Corestore(await tmp(t))
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  swarm.on('connection', (connection) => store.replicate(connection))
+  t.teardown(async () => {
+    await swarm.destroy()
+    await store.close()
+  })
+  swarm.join(topic(net.fields.referrer), { server: false, client: true })
+  await swarm.flush()
+
+  // By name: the names of the collector make other keys in another store
+  const guess = new Hyperbee(store.namespace('installs'))
+  await guess.ready()
+  t.unlike(guess.core.key, database.key, 'the same name gives another key')
+
+  const log = store.get({ key: install.key })
+  t.alike(await log.get(1), await install.core.get(1), 'with its key, it gets an install log')
+  t.is(guess.core.peers.length, 0, 'and not the core with the guessed name')
+
+  // By discovery key, with a wrong key, as the test of hypercore does it. The
+  // core is in a second store, so it is sent only after the change.
+  const other = new Corestore(await tmp(t))
+  t.teardown(() => other.close())
+  const fake = other.get({ key: crypto.randomBytes(32) })
+  await fake.ready()
+  fake.core.discoveryKey = database.discoveryKey
+
+  const connection = [...collector.swarm.connections].find((connection) =>
+    b4a.equals(connection.remotePublicKey, swarm.keyPair.publicKey)
+  )
+  const closed = new Promise((resolve) => connection.once('error', resolve))
+  other.replicate([...swarm.connections][0])
+
+  t.is((await closed).code, 'INVALID_CAPABILITY', 'the collector closes the connection')
+  t.is(fake.length, 0, 'nothing downloaded')
+})
+
+test('two collectors at one blind peer get all samples', async (t) => {
+  const net = await createNetwork(t)
+  const early = await createInstall(t, net)
+  const late = await createInstall(t, net)
+  const first = await startCollector(t, net)
+  const second = await startCollector(t, net, { ready: false })
+
+  const seen = [[], []]
+  first.on('sample', (key, value) => seen[0].push(value.n))
+  second.on('sample', (key, value) => seen[1].push(value.n))
+
+  // Before the second collector starts
+  await early.join()
+  await early.sample({ n: 1 })
+  await early.send()
+  t.ok(await waitUntil(() => seen[0].length === 1), 'the first gets it')
+  await second.ready()
+
+  // While the two run: a new entry in a log that they have, and a new log
+  await early.sample({ n: 2 })
+  await late.join()
+  await late.sample({ n: 3 })
+  await late.send()
+
+  for (const [i, name] of ['first', 'second'].entries()) {
+    await waitUntil(() => seen[i].length >= 3)
+    t.alike(seen[i].sort(), [1, 2, 3], `the ${name} collector has all samples`)
+  }
 })
 
 test('totals: counts the installs and the firewalled DHT nodes', async (t) => {
@@ -754,8 +937,10 @@ test('keys: load without keys says to run --init', async (t) => {
   t.exception(() => Keys.load(dir), /--init/)
 })
 
-test('keys: create needs a blind peer', (t) => {
-  t.exception(() => Keys.create([]), /blind peer/)
+test('keys: create makes a token with no blind peer', (t) => {
+  const { token } = Keys.create([])
+
+  t.alike(Token.decode(token).blindPeers, [])
 })
 
 test('read token: decodes to what was encoded', (t) => {
@@ -845,6 +1030,14 @@ test('read token: reads the totals of the collector with the same store', async 
 
   await collector.close()
   t.is(await Collector.readToken(store, net.token), token, 'the same after the collector ran')
+})
+
+test('read token: has no blind peer when the app token has none', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const { token } = Keys.create([])
+
+  t.alike(ReadToken.decode(await Collector.readToken(store, token)).blindPeers, [])
 })
 
 test('repl: ls and cat', async (t) => {
@@ -1525,7 +1718,9 @@ async function rawBlocks(store, autobee) {
   return text
 }
 
-async function createNetwork(t, sealed = true) {
+// direct: the token has no blind peer, so an install can only connect to the
+// collector
+async function createNetwork(t, { sealed = true, direct = false } = {}) {
   const testnet = await createTestnet(3)
   const blindPeer = new BlindPeer(await tmp(t), { bootstrap: testnet.bootstrap })
   await blindPeer.listen()
@@ -1535,7 +1730,7 @@ async function createNetwork(t, sealed = true) {
     referrer: crypto.keyPair().publicKey,
     appSecret: crypto.randomBytes(32),
     collectorPublicKey: sealed ? collectorKeyPair.publicKey : null,
-    blindPeers: [blindPeer.publicKey]
+    blindPeers: direct ? [] : [blindPeer.publicKey]
   }
 
   t.teardown(
@@ -1582,9 +1777,9 @@ async function startCollector(t, net, { store = null, ready = true, interval } =
     t.teardown(() => store.close())
   }
 
-  const dht = new DHT({ bootstrap: net.bootstrap })
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
   const collector = new Collector(store, {
-    dht,
+    swarm,
     token: net.token,
     collectorSecretKey: net.collectorKeyPair.secretKey,
     interval
@@ -1593,28 +1788,45 @@ async function startCollector(t, net, { store = null, ready = true, interval } =
   t.teardown(
     async () => {
       await collector.close()
-      await dht.destroy()
+      await swarm.destroy()
     },
     { order: -1 }
   )
 
-  if (ready) await collector.ready()
+  if (ready) {
+    await collector.ready()
+    await swarm.flush() // on the topic before an install looks it up
+  }
   return collector
 }
 
-// An install as pear-metrics will write it, sent to the blind peer by hand
+// An install as pear-metrics will write it, sent by hand: to the blind peer
+// with send(), to the collectors on the topic with connect()
 async function createInstall(t, net, collectorPublicKey = net.fields.collectorPublicKey) {
   const { referrer, appSecret, blindPeers } = net.fields
   const store = new Corestore(await tmp(t))
   const core = store.get({ name: 'metrics' })
   await core.ready()
 
-  const dht = new DHT({ bootstrap: net.bootstrap })
-  const blind = new BlindPeering(dht, store, { blindPeers: blindPeers.map((key) => ({ key })) })
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  const blind = new BlindPeering(swarm.dht, store, {
+    blindPeers: blindPeers.map((key) => ({ key }))
+  })
+
+  // The notice goes to a peer only after it showed that it has the referrer
+  const wakeup = new Wakeup()
+  wakeup.session(referrer, {
+    onpeeractive: (peer, session) =>
+      session.announce(peer, [{ key: core.key, length: core.length }])
+  })
+  swarm.on('connection', (connection) => {
+    store.replicate(connection)
+    wakeup.addStream(connection)
+  })
 
   t.teardown(async () => {
     await blind.close()
-    await dht.destroy()
+    await swarm.destroy()
     await store.close()
   })
 
@@ -1633,6 +1845,15 @@ async function createInstall(t, net, collectorPublicKey = net.fields.collectorPu
     },
     send() {
       return blind.addCore(core, { target: referrer, referrer })
+    },
+    // Looks up the topic again each time. Resolves after the notice is sent,
+    // with the number of collectors it is connected to.
+    async connect() {
+      const sent = wakeup.stats.wireAnnounce.tx
+      swarm.join(topic(referrer), { server: false, client: true })
+      await swarm.flush()
+      await waitUntil(() => wakeup.stats.wireAnnounce.tx > sent)
+      return swarm.connections.size
     }
   }
 }
