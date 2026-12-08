@@ -726,6 +726,10 @@ test('collectors: two do not send a notice back and forth', async (t) => {
   const second = await startCollector(t, net)
   const install = await createInstall(t, net)
 
+  // After the notice that makes the second a writer of the shared database
+  await waitUntil(() => second.shared.autobee.writable)
+  const sent = [first, second].map((collector) => collector._wakeup.stats.wireAnnounce.tx)
+
   const copied = waitFor(second, 'sample', (key, value) => value.n === 1)
   await install.join()
   await install.sample({ n: 1 })
@@ -736,8 +740,9 @@ test('collectors: two do not send a notice back and forth', async (t) => {
   await install.sample({ n: 2 }) // time for a notice to come back
   await next
 
-  t.is(first._wakeup.stats.wireAnnounce.tx, 1, 'the first names the log to the second')
-  t.is(second._wakeup.stats.wireAnnounce.tx, 0, 'the second does not name it to the first')
+  const [a, b] = [first, second].map((collector) => collector._wakeup.stats.wireAnnounce.tx)
+  t.is(a - sent[0], 1, 'the first names the log to the second')
+  t.is(b - sent[1], 0, 'the second does not name it to the first')
 })
 
 test('collectors: a list of 2,500 logs goes in three parts', async (t) => {
@@ -807,6 +812,399 @@ test('collectors: a log that fails the join proof is not named to other collecto
   const id = b4a.toString(bad.key, 'hex')
   t.absent(second.logs.has(id), 'not in a notice')
   t.absent(late.logs.has(id), 'not in the list')
+})
+
+test('writers: a second collector opens the shared database of the first', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const first = await startCollector(t, net)
+  const second = await startCollector(t, net)
+
+  t.alike(second.shared.key, first.shared.key)
+  t.alike(second.shared.encryptionKey, first.shared.encryptionKey)
+  t.unlike(second.shared.autobee.local.key, first.shared.autobee.local.key, 'with its own log')
+})
+
+test('writers: a second collector becomes a writer, and its totals get to the first and to a reader', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const first = await startCollector(t, net)
+  const second = await startCollector(t, net)
+  t.ok(await waitUntil(() => second.shared.autobee.writable), 'the first adds it')
+
+  // Only the second counts the total
+  const install = await createInstall(t, net)
+  const saved = waitFor(second, 'sample', (key) => b4a.equals(key, install.key))
+  await install.join()
+  await install.sample(sample({ game: true }))
+  await install.connect([second])
+  await saved
+  await second.summarize()
+  t.is((await total(second)).installs, 1)
+  t.is(second.shared.autobee.local.length, 1, 'in the log of the second')
+
+  const totals = await rows(second.shared)
+  t.ok(await waitForRows(first.shared, totals), 'the first has the total')
+
+  const reader = await createTokenReader(t, net, net.readToken)
+  t.ok(await waitForRows(reader, totals), 'a reader has the total')
+})
+
+test('writers: a collector that is not a writer yet keeps its totals for later', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+
+  // The first collector made the database, and is offline
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  net.readToken = await Collector.readToken(store, net.token)
+
+  const second = await startCollector(t, net)
+  const install = await createInstall(t, net)
+  const saved = waitFor(second, 'sample', (key) => b4a.equals(key, install.key))
+  await install.join()
+  await install.sample(sample({ game: true }))
+  await install.connect()
+  await saved
+
+  await second.summarize()
+  t.absent(second.shared.autobee.writable, 'no writer is online to add it')
+  t.is(await total(second), null, 'no total')
+  t.is(await repl.run(second.installs, 'ls dirty'), bucketName(TIME) + '/', 'the mark stays')
+
+  const first = await startCollector(t, net, { store })
+  t.ok(await waitUntil(() => second.shared.autobee.writable), 'the first adds it')
+  await second.summarize()
+  t.is((await total(second)).installs, 1, 'the total of the time before')
+  t.is(await repl.run(second.installs, 'ls dirty'), '(empty)')
+  t.ok(await waitForRows(first.shared, await rows(second.shared)), 'the first has the total')
+})
+
+test('writers: a collector names its log at each count step until it is a writer', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+
+  // The first collector made the database, and is offline
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  net.readToken = await Collector.readToken(store, net.token)
+
+  // With a peer that has the collector secret key, and adds no writer
+  const second = await startCollector(t, net)
+  const peer = await createPeer(t, net, [writersKey(net.collectorKeyPair.secretKey)])
+  const { key } = second.shared.autobee.local
+  t.ok(await waitUntil(() => peer.named.length === 1), 'when it connects')
+  t.alike(peer.named, [{ key, length: 0 }], 'its own log')
+
+  await second.summarize()
+  t.ok(await waitUntil(() => peer.named.length === 2, 5000), 'again at the count step')
+
+  await startCollector(t, net, { store })
+  t.ok(await waitUntil(() => second.shared.autobee.writable), 'the first adds it')
+
+  const sent = second._wakeup.stats.wireAnnounce.tx
+  await second.summarize()
+  t.is(second._wakeup.stats.wireAnnounce.tx, sent, 'not after it is a writer')
+})
+
+test('writers: a writer that starts again names no log, and is not added again', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const first = await startCollector(t, net)
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const second = await startCollector(t, net, { store })
+  t.ok(await waitUntil(() => second.shared.autobee.writable), 'the first adds it')
+  const { length } = first.shared.autobee.local
+  await second.close()
+  await second.swarm.destroy()
+
+  const again = await startCollector(t, net, { store })
+  t.ok(again.shared.autobee.writable, 'a writer when it opens')
+  t.ok(await waitUntil(() => again._writers.peers.length === 1), 'connected to the first')
+  t.is(again._wakeup.stats.wireAnnounce.tx, 0, 'no notice')
+
+  // Time for the first to add it again
+  await again.shared.write({ put: { 'agg/a': row(1) } })
+  t.ok(await waitForRows(first.shared, await rows(again.shared)))
+  t.is(first.shared.autobee.local.length, length, 'no second entry')
+})
+
+test('writers: a reader that is connected to one collector gets a total of a different one', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const first = await startCollector(t, net)
+  const second = await startCollector(t, net)
+  t.ok(await waitUntil(() => second.shared.autobee.writable), 'the first adds it')
+
+  // A reader by hand, to connect it to the first only
+  const store = new Corestore(await tmp(t))
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  const reader = await createShared(t, { store, ...ReadToken.decode(net.readToken) })
+  swarm.on('connection', (connection) => reader.autobee.replicate(connection))
+  t.teardown(async () => {
+    await swarm.destroy()
+    await store.close()
+  })
+  swarm.joinPeer(first.swarm.keyPair.publicKey)
+
+  await second.shared.write({ put: { 'agg/a': row(1) } })
+  const totals = await rows(second.shared)
+  t.ok(await waitForRows(reader, totals), 'from the log of the second, which the first has')
+  t.is(swarm.connections.size, 1)
+})
+
+test('writers: a new reader takes the view of a collector from the blind peer, after its first start', async (t) => {
+  const net = await createNetwork(t)
+  const collector = await startCollector(t, net)
+
+  // More entries than a reader applies one by one when it can take a view
+  for (let i = 0; i < 64; i++) await collector.shared.write({ put: { ['agg/' + i]: row(i) } })
+  const totals = await rows(collector.shared)
+
+  const [system, view] = collector.shared.autobee.views()
+  const held = [system, view].map(({ key, length }) => net.held(key, length))
+  t.alike(await Promise.all(held), [true, true], 'the blind peer has the view')
+  await collector.close()
+
+  const reader = await createBlindPeerReader(t, net, ReadToken.decode(net.readToken))
+  t.ok(await waitForRows(reader, totals), 'it gets the totals')
+  t.ok(reader.autobee.stats.fastForwards > 0, 'from the view, not entry by entry')
+  t.ok(reader.autobee.stats.applies < 64)
+})
+
+test('writers: three collectors, two stop, and a reader at the blind peer gets a total of the third', async (t) => {
+  const net = await createNetwork(t)
+  const collectors = []
+  for (let i = 0; i < 3; i++) collectors.push(await startCollector(t, net))
+  for (const [i, collector] of collectors.entries()) {
+    t.ok(await waitUntil(() => collector.shared.autobee.writable), `collector ${i} can write`)
+  }
+
+  for (const collector of collectors.slice(0, 2)) {
+    await collector.close()
+    await collector.swarm.destroy()
+  }
+  await collectors[2].shared.write({ put: { 'agg/a': row(1) } })
+  const totals = await rows(collectors[2].shared)
+  t.alike(totals['agg/a'], row(1))
+
+  const reader = await createBlindPeerReader(t, net, ReadToken.decode(net.readToken))
+  t.ok(await waitForRows(reader, totals), 'the reader has the total')
+})
+
+test('writers: sealed, a peer with the two tokens and no collector secret key cannot become a writer', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const collector = await startCollector(t, net)
+  await collector.shared.write({ put: { 'agg/a': row(1) } })
+
+  // The keys that the two tokens give
+  const { referrer } = net.fields
+  const { key, encryptionKey } = ReadToken.decode(net.readToken)
+  const keys = [
+    referrer,
+    crypto.hash([b4a.from('pear-metrics/collectors-session'), referrer]),
+    writersKey(referrer),
+    writersKey(key),
+    writersKey(encryptionKey),
+    key
+  ]
+  const peer = await createPeer(t, net, keys)
+  const shared = await createShared(t, { store: peer.store, key, encryptionKey })
+  t.ok(await waitForRows(shared, { 'agg/a': row(1) }), 'it reads the database')
+  t.is(peer.name(shared.autobee.local), 1, 'it names its log in the session that it is in')
+
+  // Time for the collector to add it
+  await collector.shared.write({ put: { 'agg/b': row(2) } })
+  const expected = { 'agg/a': row(1), 'agg/b': row(2) }
+  t.ok(await waitForRows(shared, expected))
+  t.alike(await rows(collector.shared), expected, 'no writer is added')
+  t.is(collector.shared.autobee.local.length, 2, 'no entry adds it')
+  t.absent(shared.autobee.writable)
+})
+
+test('writers: public, a peer in the session of the collectors cannot become a writer', async (t) => {
+  const net = await createNetwork(t, { sealed: false, direct: true })
+  const collector = await startCollector(t, net)
+  await collector.shared.write({ put: { 'agg/a': row(1) } })
+
+  // The keys that the app token gives. The second one opens the session of
+  // the collectors.
+  const { referrer } = net.fields
+  const keys = [
+    referrer,
+    crypto.hash([b4a.from('pear-metrics/collectors-session'), referrer]),
+    writersKey(referrer)
+  ]
+  const peer = await createPeer(t, net, keys)
+  const log = peer.store.get({ name: 'log' })
+  await log.ready()
+  t.is(peer.name(log), 2, 'it names a log in the sessions that it is in')
+
+  // Time for the collector to add it
+  const install = await createInstall(t, net, null)
+  const saved = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
+  await install.join()
+  await install.sample({ n: 1 })
+  await install.connect()
+  await saved
+
+  t.alike(await rows(collector.shared), { 'agg/a': row(1) }, 'no writer is added')
+  t.is(collector.shared.autobee.local.length, 1, 'no entry adds it')
+})
+
+test('writers: two collectors with different logs of one total keep the higher count', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const first = await startCollector(t, net)
+  const second = await startCollector(t, net)
+  t.ok(await waitUntil(() => second.shared.autobee.writable), 'the first adds it')
+  const reader = await createTokenReader(t, net, net.readToken)
+
+  // The two have the first install, and the second collector counts
+  const one = await createInstall(t, net)
+  const both = [first, second].map((collector) => waitFor(collector, 'sample', () => true))
+  await one.join()
+  await one.sample(sample({ game: true }))
+  await one.connect()
+  await Promise.all(both)
+  await second.summarize()
+  t.is((await total(second)).samples, 1)
+
+  // The first collector counts with one more install
+  const two = await createInstall(t, net)
+  const has = (key) => b4a.equals(key, two.key)
+  const [saved, copied] = [first, second].map((collector) => waitFor(collector, 'sample', has))
+  await two.join()
+  await two.sample(sample({ game: false }))
+  await two.connect([first])
+  await saved
+  await first.summarize()
+  t.is((await total(first)).samples, 2)
+
+  const totals = await rows(first.shared)
+  t.ok(await waitForRows(second.shared, totals), 'the second collector has the higher count')
+  t.ok(await waitForRows(reader, totals), 'and a reader')
+
+  // The second collector has the same logs now, and counts the same total
+  await copied
+  const lengths = () => [first, second].map((collector) => collector.shared.autobee.local.length)
+  const before = lengths()
+  await second.summarize()
+  await first.summarize()
+  t.alike(lengths(), before, 'no collector writes the total again')
+  t.alike(await rows(second.shared), totals)
+  t.alike(await rows(reader), totals)
+})
+
+test('writers: a new collector with empty storage has all old totals', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const first = await startCollector(t, net)
+  for (let i = 0; i < 64; i++) await first.shared.write({ put: { ['agg/' + i]: row(i) } })
+
+  const late = await startCollector(t, net)
+  t.ok(await waitUntil(() => late.shared.autobee.writable), 'the first adds it')
+
+  const totals = await rows(first.shared)
+  t.is(Object.keys(totals).length, 65, 'the totals and the new writer')
+  t.ok(await waitForRows(late.shared, totals))
+})
+
+test('writers: a collector that was away reads and writes each row when no peer is online', async (t) => {
+  const net = await createNetwork(t)
+  const first = await startCollector(t, net)
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const second = await startCollector(t, net, { store })
+  t.ok(await waitUntil(() => second.shared.autobee.writable), 'the first adds it')
+  await second.close()
+  await second.swarm.destroy()
+
+  // More entries than a database applies one by one when it can take a
+  // view, and more rows than it gets with the one row that it reads
+  const value = { text: 'x'.repeat(200) }
+  for (let i = 0; i < 300; i++) await first.shared.write({ put: { ['agg/' + i]: row(i, value) } })
+  const totals = await rows(first.shared)
+  const cores = [first.shared.autobee.local, ...first.shared.autobee.views()]
+  const held = await Promise.all(cores.map(({ key, length }) => net.held(key, length)))
+  t.absent(held.includes(false), 'the blind peer has the log and the view of the first')
+
+  const again = await startCollector(t, net, { store })
+  const newest = () => again.shared.bee.get(b4a.from('agg/299'))
+  t.ok(await waitUntil(async () => (await newest()) !== null), 'it has the newest row')
+
+  await first.close()
+  await first.swarm.destroy()
+  await net.stop()
+
+  t.ok(sameRows(await within(rows(again.shared)), totals), 'it reads each row')
+  const written = again.shared.write({ put: { 'agg/0': row(300) } }).then(() => true)
+  t.ok(await within(written), 'it writes a total')
+  t.is(again.shared.autobee.stats.fastForwards, 0, 'it did not take the view of the first')
+})
+
+test('writers: a peer with the read token cannot make a collector open cores', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const collector = await startCollector(t, net)
+  await collector.shared.write({ put: { 'agg/a': row(1) } })
+
+  // A reader by hand, with the wakeup session of the database
+  const { key, encryptionKey } = ReadToken.decode(net.readToken)
+  const store = new Corestore(await tmp(t))
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  const wakeup = new Wakeup()
+  const session = wakeup.session(key)
+  swarm.on('connection', (connection) => {
+    store.replicate(connection)
+    wakeup.addStream(connection)
+  })
+  t.teardown(async () => {
+    await swarm.destroy()
+    await store.close()
+  })
+  const reader = await createShared(t, { store, key, encryptionKey })
+  swarm.join(reader.autobee.discoveryKey, { server: false, client: true })
+  t.ok(await waitForRows(reader, { 'agg/a': row(1) }), 'it reads the database')
+
+  const open = collector.store.cores.size
+  const logs = Array.from({ length: 100 }, () => ({ key: crypto.randomBytes(32), length: 1 }))
+  for (const peer of session.peers) session.announce(peer, logs)
+
+  // Time for the collector to open a core for each key
+  await collector.shared.write({ put: { 'agg/b': row(2) } })
+  t.ok(await waitForRows(reader, { 'agg/a': row(1), 'agg/b': row(2) }), 'it still reads it')
+  t.is(collector.store.cores.size, open, 'the collector opens no core for the keys')
+})
+
+test('writers: a collector that starts again gets a new entry of a writer from the blind peer', async (t) => {
+  const net = await createNetwork(t)
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const first = await startCollector(t, net, { store })
+  const { writer, connect } = await createBlindPeerWriter(t, net)
+
+  await first.shared.write({ add: [writer.autobee.local.key] })
+  t.ok(await net.held(first.shared.key, 1), 'the blind peer has the entry that adds the writer')
+  await first.close()
+  await first.swarm.destroy()
+
+  connect()
+  t.ok(await waitUntil(() => writer.autobee.writable), 'the writer can write')
+
+  const again = await startCollector(t, net, { store })
+  await writer.write({ put: { 'agg/a': row(1) } })
+  t.ok(await waitForRows(again.shared, await rows(writer)), 'the collector has the row')
+  t.is(again.swarm.connections.size, 0, 'with no connection to the writer')
+})
+
+test('writers: a collector gets the entries of a new writer from the blind peer', async (t) => {
+  const net = await createNetwork(t)
+  const collector = await startCollector(t, net)
+  const { writer, connect } = await createBlindPeerWriter(t, net)
+  const { key } = writer.autobee.local
+
+  // As a collector does it: on the blind peer first, then it asks
+  connect()
+  t.ok(await net.added(key), 'the blind peer knows the log of the writer')
+  await collector.shared.write({ add: [key] })
+  t.ok(await waitUntil(() => writer.autobee.writable), 'the writer can write')
+
+  await writer.write({ put: { 'agg/a': row(1) } })
+  t.ok(await waitForRows(collector.shared, await rows(writer)), 'the collector has the row')
+  t.is(collector.swarm.connections.size, 0, 'with no connection to the writer')
 })
 
 test('totals: counts the installs and the firewalled DHT nodes', async (t) => {
@@ -1403,24 +1801,35 @@ test('keys: create makes a public token without the collector key', (t) => {
 
 test('keys: save and load', async (t) => {
   const dir = await tmp(t)
-  const keys = Keys.create([crypto.randomBytes(32)])
+  const keys = createKeys()
 
   Keys.save(dir, keys)
 
   t.alike(Keys.load(dir), keys)
 })
 
+test('keys: has says if a directory has keys', async (t) => {
+  const dir = await tmp(t)
+  t.absent(Keys.has(dir))
+
+  Keys.save(dir, createKeys())
+  t.ok(Keys.has(dir))
+})
+
+test('keys: load refuses keys without a read token', async (t) => {
+  const dir = await tmp(t)
+  Keys.save(dir, Keys.create([crypto.randomBytes(32)]))
+
+  t.exception(() => Keys.load(dir), /no read token/)
+})
+
 test('keys: save never overwrites keys', async (t) => {
   const dir = await tmp(t)
-  const keys = Keys.create([crypto.randomBytes(32)])
+  const keys = createKeys()
   Keys.save(dir, keys)
 
-  t.exception(() => Keys.save(dir, Keys.create([crypto.randomBytes(32)])), /already has keys/)
-  t.exception(
-    () => Keys.save(dir, Keys.create([crypto.randomBytes(32)], false)),
-    /already has keys/,
-    'other scenario'
-  )
+  t.exception(() => Keys.save(dir, createKeys()), /already has keys/)
+  t.exception(() => Keys.save(dir, createKeys(false)), /already has keys/, 'other scenario')
   t.alike(Keys.load(dir), keys, 'old keys kept')
 })
 
@@ -1740,6 +2149,44 @@ test('shared: a put that is not valid changes nothing', async (t) => {
   t.alike(await rows(shared), { 'agg/a': row(1), 'agg/b': row(0) }, 'and the database still works')
 })
 
+test('shared: an entry that is not valid changes nothing', async (t) => {
+  const shared = await createShared(t)
+  await shared.write({ put: { 'agg/a': row(1) } })
+
+  const key = b4a.toString(crypto.randomBytes(32), 'hex')
+  const bad = [
+    'not JSON',
+    'null',
+    '2',
+    '"x"',
+    '[]',
+    '{"put":null}',
+    '{"put":2}',
+    '{"put":[]}',
+    '{"del":null}',
+    '{"del":"agg/a"}',
+    '{"del":{"0":"agg/a"}}',
+    '{"del":["agg/a",2]}',
+    '{"add":null}',
+    `{"add":"${key}"}`,
+    '{"add":[2]}',
+    '{"add":["agg/a"]}',
+    `{"add":["${key.slice(2)}"]}`,
+    `{"add":["${key}zz"]}`,
+    `{"put":{},"del":[],"add":[["${key}"]]}`,
+    `{"put":{},"del":[["agg/a"]],"add":[]}`,
+    // One field of the wrong type: nothing of the entry applies
+    `{"put":{"agg/b":{"count":2,"value":{}}},"del":["agg/a"],"add":[2]}`,
+    `{"put":2,"del":["agg/a"],"add":["${key}"]}`
+  ]
+  for (const entry of bad) await shared.autobee.append(b4a.from(entry))
+  t.alike(await rows(shared), { 'agg/a': row(1) })
+  t.absent(shared.autobee.closing, 'the database is open')
+
+  await shared.write({ put: { 'agg/b': row(0) } })
+  t.alike(await rows(shared), { 'agg/a': row(1), 'agg/b': row(0) }, 'and the database still works')
+})
+
 test('shared: a delete always applies, and a later put brings the row back', async (t) => {
   const shared = await createShared(t)
   await shared.write({ put: { 'agg/a': row(3) } })
@@ -1937,6 +2384,72 @@ test('shared: a holder of both keys cannot change it', async (t) => {
   t.is(reader.autobee.flushes, 4)
 })
 
+test('shared: a writer adds a second writer, and each gets the rows of the other', async (t) => {
+  const first = await createShared(t)
+  const second = await createReader(t, first)
+  connect(t, first.autobee, second.autobee)
+  const writer = 'writer/' + b4a.toString(second.autobee.local.key, 'hex')
+
+  await first.write({ put: { 'agg/a': row(1) }, add: [second.autobee.local.key] })
+  t.ok(await waitUntil(() => second.autobee.writable), 'the second can write')
+
+  await second.write({ put: { 'agg/b': row(2) } })
+  const expected = { 'agg/a': row(1), 'agg/b': row(2), [writer]: true }
+  t.ok(await waitForRows(first, expected), 'the first has the row of the second')
+  t.ok(await waitForRows(second, expected), 'the second has the row of the first')
+})
+
+test('shared: a reader takes the view of a writer that was added', async (t) => {
+  const first = await createShared(t)
+  const second = await createReader(t, first)
+  const reader = await createReader(t, first)
+  connect(t, first.autobee, second.autobee)
+  connect(t, first.autobee, reader.autobee)
+  const writer = 'writer/' + b4a.toString(second.autobee.local.key, 'hex')
+
+  await first.write({ add: [second.autobee.local.key] })
+  t.ok(await waitUntil(() => second.autobee.writable), 'the second can write')
+  t.ok(await waitForRows(reader, { [writer]: true }), 'the reader knows the second writer')
+  await first.close()
+
+  // More entries than a reader applies one by one when it can take a view
+  for (let i = 0; i < 64; i++) await second.write({ put: { ['agg/' + i]: row(i) } })
+
+  connect(t, second.autobee, reader.autobee)
+  t.ok(await waitForRows(reader, await rows(second)), 'it gets the rows')
+  t.ok(reader.autobee.stats.fastForwards > 0, 'from the view of the second, not entry by entry')
+})
+
+test('shared: a holder of both keys cannot add a writer', async (t) => {
+  const collector = await createShared(t)
+  const reader = await createReader(t, collector)
+  connect(t, collector.autobee, reader.autobee)
+  await collector.write({ put: { 'agg/a': row(1) } })
+
+  const attacker = await createAttacker(t, collector)
+  connect(t, attacker, collector.autobee)
+  connect(t, attacker, reader.autobee)
+  t.ok(await waitUntil(async () => (await attacker.view.get(b4a.from('agg/a'))) !== null))
+
+  // In the two ways that Autobee has: an entry that adds its log, and an
+  // entry that needs no writer
+  const key = b4a.toString(attacker.local.key, 'hex')
+  const add = b4a.from(JSON.stringify({ put: {}, del: [], add: [key] }))
+  for (let i = 0; i < 40; i++) await attacker.append(add, { optimistic: true })
+  t.is(attacker.local.length, 40)
+
+  for (const shared of [collector, reader]) {
+    t.ok(await waitUntil(() => holds(shared, attacker.local)), 'the attack arrived')
+  }
+
+  await collector.write({ put: { 'agg/b': row(2) } })
+  const expected = { 'agg/a': row(1), 'agg/b': row(2) }
+  t.ok(await waitForRows(reader, expected), 'the reader has only the rows of the collector')
+  t.alike(await rows(collector), expected, 'and so does the collector')
+  t.is(collector.autobee.flushes, 2, 'only the entries of the collector were processed')
+  t.is(reader.autobee.flushes, 2)
+})
+
 test('shared: holds no plaintext', async (t) => {
   const store = new Corestore(await tmp(t))
   t.teardown(() => store.close())
@@ -2127,6 +2640,12 @@ test('reader: refuses a token that is not a read token', async (t) => {
   t.exception(() => new Reader(store, { dht, token: '' }), /invalid token/, 'empty')
 })
 
+// Keys as --init saves them
+function createKeys(sealed) {
+  const keys = Keys.create([crypto.randomBytes(32)], sealed)
+  return { ...keys, readToken: ReadToken.encode(readTokenFields(1)) }
+}
+
 function readTokenFields(count) {
   return {
     key: crypto.randomBytes(32),
@@ -2238,6 +2757,25 @@ async function createBlindPeerReader(t, net, keys) {
   )
 
   return reader
+}
+
+// A writer of the shared database by hand, that is not on the topic of the
+// app: the blind peer is its only path to a collector. connect() puts the
+// database on the blind peer.
+async function createBlindPeerWriter(t, net) {
+  const store = new Corestore(await tmp(t))
+  const dht = new DHT({ bootstrap: net.bootstrap })
+  const blind = new BlindPeering(dht, store, {
+    blindPeers: net.fields.blindPeers.map((key) => ({ key }))
+  })
+  t.teardown(async () => {
+    await blind.close()
+    await dht.destroy()
+    await store.close()
+  })
+
+  const writer = await createShared(t, { store, ...ReadToken.decode(net.readToken) })
+  return { writer, connect: () => blind.addAutobaseBackground(writer.autobee) }
 }
 
 // A collector with one total that is on the blind peer, and its read token
@@ -2375,6 +2913,45 @@ async function rawBlocks(store, autobee) {
   return text
 }
 
+// The key of the wakeup session between the writers of the shared database
+function writersKey(secret) {
+  return crypto.hash([b4a.from('pear-metrics/writers-session'), secret])
+}
+
+// A peer on the topic of the app, as a collector is, with a wakeup session
+// for each key. name() names a log to each peer of each session.
+async function createPeer(t, net, keys) {
+  const store = new Corestore(await tmp(t))
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  const wakeup = new Wakeup()
+  const named = []
+  const sessions = keys.map((key) =>
+    wakeup.session(key, { onannounce: (logs) => named.push(...logs) })
+  )
+  swarm.on('connection', (connection) => {
+    store.replicate(connection)
+    wakeup.addStream(connection)
+  })
+  t.teardown(async () => {
+    await swarm.destroy()
+    await store.close()
+  })
+
+  swarm.join(topic(net.fields.referrer), { server: true, client: true })
+  await swarm.flush()
+
+  function name({ key, length }) {
+    let peers = 0
+    for (const session of sessions) {
+      for (const peer of session.peers) session.announce(peer, [{ key, length }])
+      peers += session.peers.length
+    }
+    return peers
+  }
+
+  return { store, named, name }
+}
+
 // direct: the token has no blind peer, so an install can only connect to the
 // collector
 async function createNetwork(t, { sealed = true, direct = false } = {}) {
@@ -2407,6 +2984,11 @@ async function createNetwork(t, { sealed = true, direct = false } = {}) {
     return ok
   }
 
+  // True once a peer put a core on the blind peer
+  function added(key) {
+    return waitUntil(() => blindPeer.store.storage.hasCore(crypto.discoveryKey(key)))
+  }
+
   // Closes the connections that the blind peer has with one peer
   function drop(publicKey) {
     let dropped = 0
@@ -2422,9 +3004,12 @@ async function createNetwork(t, { sealed = true, direct = false } = {}) {
     bootstrap: testnet.bootstrap,
     fields,
     token: Token.encode(fields),
+    readToken: null, // made by the first collector
     collectorKeyPair,
     held,
-    drop
+    added,
+    drop,
+    stop: () => blindPeer.close()
   }
 }
 
@@ -2438,11 +3023,15 @@ async function startCollector(
     t.teardown(() => store.close())
   }
 
+  // As --init does it, in the store of the first collector
+  if (net.readToken === null) net.readToken = await Collector.readToken(store, net.token)
+
   const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
   const collector = new Collector(store, {
     swarm,
     token: net.token,
     collectorSecretKey,
+    readToken: net.readToken,
     interval
   })
 
@@ -2561,6 +3150,11 @@ async function createInstalls(t, net, count) {
   }
 
   return installs
+}
+
+// Null if a promise does not resolve in time
+function within(promise, ms = 3000) {
+  return Promise.race([promise, new Promise((resolve) => setTimeout(resolve, ms, null))])
 }
 
 async function waitUntil(fn, ms = 20000) {

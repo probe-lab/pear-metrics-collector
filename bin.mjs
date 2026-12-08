@@ -37,20 +37,21 @@ const dir = storage || path.join(os.tmpdir(), 'pear', appName)
 
 try {
   if (cmd.flags.init) {
+    if (Keys.has(dir)) throw new Error(`${dir} already has keys`)
+
     const blindPeers = (cmd.flags.blindPeer || []).map((key) => IdEnc.decode(key))
     const keys = Keys.create(blindPeers, !cmd.flags.public)
-    Keys.save(dir, keys)
+    Keys.save(dir, { ...keys, readToken: await createShared(keys.token) })
     console.log(`Keys saved in ${dir}.`)
   }
 
-  const { token } = Keys.load(dir) // fails early if there are no keys
+  const { token, readToken } = Keys.load(dir) // fails early if there are no keys
 
   if (cmd.flags.init || cmd.flags.tokens) {
-    const read = await readToken(token)
     const scenario = Token.decode(token).collectorPublicKey === null ? 'public' : 'sealed'
     console.log(`\nScenario: ${scenario}`)
     console.log(`\nApp token, goes into the app:\n\n${token}`)
-    console.log(`\nRead token, for dashboards:\n\n${read}`)
+    console.log(`\nRead token, for dashboards:\n\n${readToken}`)
     Bare.exit()
   }
 } catch (err) {
@@ -99,8 +100,9 @@ try {
   await app.close().finally(() => Bare.exit(1))
 }
 
-// Opens the store as workers/main.js does. A running collector has it locked.
-async function readToken(token) {
+// Makes the shared database of a new app and returns its read token. Opens
+// the store as workers/main.js does. A running collector has it locked.
+async function createShared(token) {
   const store = new Corestore(path.join(dir, 'app-storage'))
 
   try {

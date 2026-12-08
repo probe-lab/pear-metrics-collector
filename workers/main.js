@@ -57,11 +57,12 @@ pear.on('minver-required', () => pipe.write('minver-required')) // for mobile st
 // Not in the store of the updater: with updates on, that one is replicated
 // with each connection of the swarm
 const collectorStore = new Corestore(path.join(updaterConfig.dir, 'app-storage'))
-const { token, collectorSecretKey } = Keys.load(updaterConfig.dir)
+const { token, collectorSecretKey, readToken } = Keys.load(updaterConfig.dir)
 const collector = new Collector(collectorStore, {
   swarm,
   token,
-  collectorSecretKey
+  collectorSecretKey,
+  readToken
 })
 
 collector.on('accept', (key) => pipe.write('accepted ' + IdEnc.encode(key)))

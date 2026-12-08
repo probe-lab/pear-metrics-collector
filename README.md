@@ -2,9 +2,9 @@
 
 > Collects opt-in metrics from Pear app installs
 
-A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. It is the only writer of the app's metrics database. The install side is [pear-metrics].
+A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. The collectors of the app's developer are the only writers of the app's metrics database. The install side is [pear-metrics].
 
-This package is in early development. It announces itself on a DHT topic of the app, so installs can connect to it. If the app token has blind peers, it also finds installs there. If the app has more collectors, it connects to them on the topic and copies the install logs that it misses. It checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database and puts that database on the blind peers, if there are any. There is no command yet that reads it on another machine. It is built on the [hello-pear-bare] template:
+This package is in early development. It announces itself on a DHT topic of the app, so installs can connect to it. If the app token has blind peers, it also finds installs there. If the app has more collectors, it connects to them on the topic and copies the install logs that it misses. It checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database and puts that database on the blind peers, if there are any. All collectors of the app write to the same database. There is no command yet that reads it on another machine. It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -35,7 +35,7 @@ This package is in early development. It announces itself on a DHT topic of the 
 
 ## Usage
 
-Create the keys for a new app once. This saves them in `collector.json` in the storage directory and prints two tokens:
+Create the keys for a new app once. This makes the shared database, saves the keys in `collector.json` in the storage directory and prints two tokens:
 
 ```sh
 npm start -- --storage ./collector --init --blind-peer <blind peer key>
@@ -60,19 +60,20 @@ The app token sets one of two scenarios. Without `--public` it is sealed. Add `-
 npm start -- --storage ./collector --init --public --blind-peer <blind peer key>
 ```
 
-|                                            | Sealed (default)                    | Public                      |
-| ------------------------------------------ | ----------------------------------- | --------------------------- |
-| Samples in an install log                  | Sealed to the collector key         | Plain                       |
-| Who can read the samples                   | The collector                       | Everyone with the app token |
-| Who gets the list of logs from a collector | Collectors with the same secret key | Everyone with the app token |
+|                                            | Sealed (default)                    | Public                              |
+| ------------------------------------------ | ----------------------------------- | ----------------------------------- |
+| Samples in an install log                  | Sealed to the collector key         | Plain                               |
+| Who can read the samples                   | The collector                       | Everyone with the app token         |
+| Who gets the list of logs from a collector | Collectors with the same secret key | Everyone with the app token         |
+| Who writes the totals                      | Collectors with the same secret key | Collectors with the same secret key |
 
 `--init` and `--tokens` print the scenario. The app token is in each copy of the app, so a change of scenario needs new keys and a new release of the app. A second `--init` in the same storage directory is refused.
 
 In the public scenario, the app must tell its users that everyone with the app token can read their samples, and count totals from the samples of all installs. The shared database is encrypted in the two scenarios.
 
-The read token has the key of the shared database, the key that decrypts it, and the blind peers. The collector puts the shared database on these blind peers, so a holder of the read token can get the totals from them while the collector is offline. The blind peers cannot read it. The collector also announces itself on a DHT topic that is made from the key of the shared database. A holder of the read token that connects to it there gets the totals from the collector. With no blind peer, the read token lists none, and a holder gets new totals only while the collector is online. No command takes a read token yet.
+The read token has the key of the shared database, the key that decrypts it, and the blind peers. An app has one read token, and `collector.json` holds it. The collector puts the shared database on these blind peers, so a holder of the read token can get the totals from them while the collector is offline. The blind peers cannot read it. The collector also announces itself on a DHT topic that is made from the key of the shared database. A holder of the read token that connects to it there gets the totals from the collector. With no blind peer, the read token lists none, and a holder gets new totals only while a collector is online. A holder of the read token cannot write to the database. No command takes a read token yet.
 
-To print both tokens again, stop the collector and run:
+To print both tokens again, run:
 
 ```sh
 npm start -- --storage ./collector --tokens
@@ -101,7 +102,7 @@ In a terminal, you can type commands while it runs:
 > cat inst/<log key>/latest
 ```
 
-`ls` lists what is under a path and `cat` shows one row. `rm` removes one row, and `rm -r` every row under a path. `help` lists the commands. The commands show two databases as one: the totals under `agg/`, which are in the shared database, and the rows per install, which stay on this machine. `rm` does not block an install: it is saved again with its next sample. `rm` of a total removes it until its 5 minutes get a new sample. Then the collector counts them again and the total is back.
+`ls` lists what is under a path and `cat` shows one row. `rm` removes one row, and `rm -r` every row under a path. `help` lists the commands. The commands show two databases as one: the totals under `agg/`, which are in the shared database, and the rows per install, which stay on this machine. The shared database also has one row under `writer/` for each collector that was added as a writer. `rm` does not block an install: it is saved again with its next sample. `rm` of a total removes it until its 5 minutes get a new sample. Then the collector counts them again and the total is back.
 
 The collector counts totals per 5 minutes, in UTC:
 
@@ -159,13 +160,17 @@ npm start -- --storage ./collector-2
 
 Copy only this file, not the rest of the storage directory, and do not run `--init` again: that makes keys for a new app. The file holds the collector secret key, so keep it private. In the sealed scenario, a collector gives its list of logs only to collectors with this key.
 
-The collectors do not share one totals database yet. Each collector has its own totals database and its own read token, and a dashboard reads the totals of one collector.
+All collectors write to one totals database, and a dashboard reads it with the one read token of the app. `--init` makes the database in the storage directory of the first collector. The read token in `collector.json` tells a second collector which database to open, and `--tokens` prints the same two tokens in each storage directory.
+
+A new collector cannot write to the database at once. It names its log to the other collectors, and a collector that can write adds it as a writer. Only a collector with the collector secret key can ask for this, in the two scenarios. So a new collector needs one collector that can write online at its first start. Until it is added, it reads samples and keeps them, and it writes their totals after that. It asks again each minute. When it is a writer, it needs no other collector to start or to write.
+
+Two collectors can count different totals for the same 5 minutes, because one of them has more install logs at that time. The database keeps the total with the higher sample count, so all collectors and all dashboards see the same rows.
 
 ### Try it locally
 
 `npm run dev:network` starts a test network and a blind peer on this machine and prints the commands to run next. `npm run dev:install -- <app token> <bootstrap>` starts a fake install that sends a sample every 5 seconds. Add `--public` to the `--init` command to try the public scenario.
 
-To try a collector with no blind peer, run `npm run dev:network -- --no-blind-peer`. It starts the test network only. The fake install then needs `--direct` at the end of its command: it looks up the topic and connects to the collectors that it finds. With a blind peer, `--direct` makes it send on the two paths. To try several collectors, copy `collector.json` to a second storage directory and start a collector there with the same `--bootstrap`.
+To try a collector with no blind peer, run `npm run dev:network -- --no-blind-peer`. It starts the test network only. The fake install then needs `--direct` at the end of its command: it looks up the topic and connects to the collectors that it finds. With a blind peer, `--direct` makes it send on the two paths. To try several collectors, copy `collector.json` to a second storage directory and start a collector there with the same `--bootstrap`, while the first collector runs.
 
 An app that sends over the public DHT, such as `snake`, cannot reach a local test network. For it, run `npm run dev:network -- --public`: this starts only the blind peer, on the public DHT. Leave out the bootstrap nodes in the other commands.
 
