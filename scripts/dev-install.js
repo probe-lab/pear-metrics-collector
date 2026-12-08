@@ -16,7 +16,7 @@ const os = require('bare-os')
 const path = require('bare-path')
 const entry = require('pear-metrics/lib/entry')
 const Token = require('pear-metrics/lib/token')
-const topic = require('pear-metrics/lib/topic')
+const { topic } = require('pear-metrics/lib/format')
 
 const INTERVAL = 5000
 
