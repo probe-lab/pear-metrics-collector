@@ -475,7 +475,7 @@ test('direct: a reader gets the cores of the shared database, and no other core'
   const database = collector.installs.core
 
   // More entries than a reader applies one by one when it has the views
-  for (let i = 0; i < 64; i++) await collector.shared.write({ put: { ['agg/' + i]: i } })
+  for (let i = 0; i < 64; i++) await collector.shared.write({ put: { ['agg/' + i]: row(i) } })
   const totals = await rows(collector.shared)
 
   // A reader by hand, to see what the collector offers to it
@@ -819,6 +819,7 @@ test('totals: counts the installs and the firewalled DHT nodes', async (t) => {
 
   t.alike(await total(collector), {
     installs: 3,
+    samples: 3,
     dht: {
       game: { installs: 3, firewalled: 1 },
       updater: { installs: 2, firewalled: 2 }
@@ -831,11 +832,32 @@ test('totals: an install counts once, with its last sample', async (t) => {
 
   await send(0, sample({ game: true }))
   await collector.summarize()
-  t.alike(await total(collector), { installs: 1, dht: { game: { installs: 1, firewalled: 1 } } })
+  t.alike(await total(collector), {
+    installs: 1,
+    samples: 1,
+    dht: { game: { installs: 1, firewalled: 1 } }
+  })
 
   for (let i = 0; i < 10; i++) await send(0, sample({ game: i < 9 })) // up to entry 11
   await collector.summarize()
-  t.alike(await total(collector), { installs: 1, dht: { game: { installs: 1, firewalled: 0 } } })
+  t.alike(await total(collector), {
+    installs: 1,
+    samples: 11,
+    dht: { game: { installs: 1, firewalled: 0 } }
+  })
+})
+
+test('totals: counts the samples, also several of one install', async (t) => {
+  const { collector, send } = await startTotals(t, 2)
+
+  for (let i = 0; i < 3; i++) await send(0, sample({ game: true }))
+  await send(1, sample({ game: true }))
+  await send(1, { ...sample({ game: true }), version: '../x' }) // does not count
+  await collector.summarize()
+
+  const { installs, samples } = await total(collector)
+  t.is(installs, 2)
+  t.is(samples, 4)
 })
 
 test('totals: a state counts installs per value, with their last sample', async (t) => {
@@ -850,6 +872,7 @@ test('totals: a state counts installs per value, with their last sample', async 
 
   t.alike(await total(collector), {
     installs: 3,
+    samples: 4,
     dht: { game: { installs: 3, natType: { open: 1, consistent: 0, random: 2, unknown: 0 } } }
   })
 })
@@ -868,6 +891,7 @@ test('totals: a gauge gives the p50 and p99 over the installs', async (t) => {
 
   t.alike(await total(collector), {
     installs: 3,
+    samples: 5,
     dht: {},
     loopLag: { p50: { p50: 3, p99: 4 }, p99: { p50: 70.5, p99: 100 } }
   })
@@ -893,6 +917,7 @@ test('totals: null means not measured', async (t) => {
 
   t.alike(await total(collector), {
     installs: 1,
+    samples: 3,
     dht: { game: { installs: 1, firewalled: 0 } },
     loopLag: { p50: { p50: 1, p99: 1 }, p99: { p50: 2, p99: 2 } }
   })
@@ -912,6 +937,7 @@ test('totals: counters are added up over installs', async (t) => {
 
   t.alike(await total(collector), {
     installs: 2,
+    samples: 3,
     swarms: {
       game: {
         installs: 2,
@@ -992,7 +1018,7 @@ test('totals: skips fields that are no metric', async (t) => {
   )
   await collector.summarize()
 
-  t.alike(await total(collector), { installs: 1, dht: { game: { installs: 1 } } })
+  t.alike(await total(collector), { installs: 1, samples: 1, dht: { game: { installs: 1 } } })
 })
 
 test('totals: goes on with rows from another version of the collector', async (t) => {
@@ -1008,7 +1034,11 @@ test('totals: goes on with rows from another version of the collector', async (t
   await batch.flush()
   await collector.summarize()
 
-  t.alike(await total(collector), { installs: 2, dht: { game: { installs: 2, firewalled: 2 } } })
+  t.alike(await total(collector), {
+    installs: 2,
+    samples: 3,
+    dht: { game: { installs: 2, firewalled: 2 } }
+  })
 })
 
 test('totals: one per version, platform, process and 5 minutes', async (t) => {
@@ -1045,6 +1075,24 @@ test('totals: a late sample corrects its total, up to 24 hours', async (t) => {
   await send(1, sample({ game: true }, { time: tooLate }))
   await collector.summarize()
   t.is(await total(collector, tooLate), null, 'too late')
+})
+
+test('totals: a late sample raises the count, and the new total replaces the row', async (t) => {
+  const { collector, send } = await startTotals(t, 2)
+  const path = 'agg/1.0.0/darwin/worker/' + bucketName(TIME)
+  const game = (installs, firewalled) => ({ dht: { game: { installs, firewalled } } })
+
+  await send(0, sample({ game: true }))
+  await collector.summarize()
+  t.alike(await rows(collector.shared), {
+    [path]: row(1, { installs: 1, samples: 1, ...game(1, 1) })
+  })
+
+  await send(1, sample({ game: false }))
+  await collector.summarize()
+  t.alike(await rows(collector.shared), {
+    [path]: row(2, { installs: 2, samples: 2, ...game(2, 1) })
+  })
 })
 
 test('totals: skips samples with bad input', async (t) => {
@@ -1087,6 +1135,7 @@ test('totals: skips samples with bad input', async (t) => {
   await collector.summarize()
   t.alike(await total(collector), {
     installs: 1,
+    samples: 1,
     dht: {
       constructor: { installs: 1, firewalled: 1 },
       toString: { installs: 1, firewalled: 0 }
@@ -1160,6 +1209,7 @@ test('totals: samples that are read again count once', async (t) => {
 
   t.alike(before, {
     installs: 1,
+    samples: 2,
     dht: { game: { installs: 1, requests: { responses: 20, timeouts: 4 } } }
   })
   t.alike(await total(second), before)
@@ -1187,7 +1237,9 @@ test('totals: are in the shared database, and nothing else is', async (t) => {
   await collector.summarize()
 
   const path = 'agg/1.0.0/darwin/worker/' + bucketName(TIME)
-  const expected = { [path]: { installs: 2, dht: { game: { installs: 2, firewalled: 1 } } } }
+  const expected = {
+    [path]: row(2, { installs: 2, samples: 2, dht: { game: { installs: 2, firewalled: 1 } } })
+  }
   t.alike(await rows(collector.shared), expected)
   t.is(await repl.run(collector.installs, 'ls'), 'inst/\nsamples/', 'no totals with the installs')
 
@@ -1201,6 +1253,7 @@ test('totals: a total that is counted again stays the same', async (t) => {
   await send(0, sample({}, requests(10, 2)))
   await collector.summarize()
   const before = await rows(collector.shared)
+  const { length } = collector.shared.autobee.local
 
   // As after a crash between the total and the mark that it is counted
   const batch = collector.installs.write()
@@ -1210,7 +1263,32 @@ test('totals: a total that is counted again stays the same', async (t) => {
 
   t.is(Object.keys(before).length, 1)
   t.alike(await rows(collector.shared), before)
+  t.is(collector.shared.autobee.local.length, length, 'and is not written again')
   t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)')
+})
+
+test('totals: a restart before the mark is deleted gives the same row', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const first = await startTotals(t, 1, { store })
+  await first.send(0, sample({}, requests(10, 2)))
+  await first.collector.summarize()
+  const before = await rows(first.collector.shared)
+  const { length } = first.collector.shared.autobee.local
+
+  // The total is written, and the mark is still there
+  const batch = first.collector.installs.write()
+  batch.tryPut(b4a.from(`dirty/${bucketName(TIME)}/1.0.0/darwin/worker`), b4a.from('true'))
+  await batch.flush()
+  await first.collector.close()
+
+  const second = await startCollector(t, first.net, { store })
+  await second.summarize()
+
+  t.is(Object.keys(before).length, 1)
+  t.alike(await rows(second.shared), before)
+  t.is(second.shared.autobee.local.length, length, 'and it is not written again')
+  t.is(await repl.run(second.installs, 'ls dirty'), '(empty)')
 })
 
 test('totals: rm removes them from the shared database', async (t) => {
@@ -1227,6 +1305,22 @@ test('totals: rm removes them from the shared database', async (t) => {
   t.is(await run('rm -r agg'), 'removed 1 row')
   t.is(await total(collector), null)
   t.is(await run('ls'), 'inst/\nsamples/')
+})
+
+test('totals: a removed total comes back with the next sample', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const remove = (keys) => collector.remove(keys)
+  await send(0, sample({ game: true }))
+  await collector.summarize()
+
+  const path = 'agg/1.0.0/darwin/worker/' + bucketName(TIME)
+  t.is(await repl.run(collector.shared.bee, 'rm ' + path, { remove }), 'removed 1 row')
+  await collector.summarize()
+  t.is(await total(collector), null, 'removed')
+
+  await send(0, sample({ game: true }))
+  await collector.summarize()
+  t.is((await total(collector)).samples, 2)
 })
 
 test('totals: a reader gets them from the blind peer while the collector is offline', async (t) => {
@@ -1568,27 +1662,103 @@ test('a removed install comes back with its next sample', async (t) => {
 test('shared: reads back what was written', async (t) => {
   const shared = await createShared(t)
 
-  await shared.write({ put: { 'agg/a/1': { installs: 1 }, 'agg/a/2': { installs: 2 } } })
-  t.alike(await rows(shared), { 'agg/a/1': { installs: 1 }, 'agg/a/2': { installs: 2 } })
+  await shared.write({ put: { 'agg/a/1': row(1), 'agg/a/2': row(2) } })
+  t.alike(await rows(shared), { 'agg/a/1': row(1), 'agg/a/2': row(2) })
 
-  await shared.write({ put: { 'agg/a/1': { installs: 3 } } })
-  t.alike(await rows(shared), { 'agg/a/1': { installs: 3 }, 'agg/a/2': { installs: 2 } }, 'changed')
+  await shared.write({ put: { 'agg/a/1': row(3) } })
+  t.alike(await rows(shared), { 'agg/a/1': row(3), 'agg/a/2': row(2) }, 'changed')
 
   await shared.write({ del: ['agg/a/2', 'agg/a/9'] })
-  t.alike(await rows(shared), { 'agg/a/1': { installs: 3 } }, 'deleted')
+  t.alike(await rows(shared), { 'agg/a/1': row(3) }, 'deleted')
 
-  await shared.write({ put: { 'agg/a/3': { installs: 4 } }, del: ['agg/a/1'] })
-  t.alike(await rows(shared), { 'agg/a/3': { installs: 4 } }, 'put and deleted in one entry')
+  await shared.write({ put: { 'agg/a/3': row(4) }, del: ['agg/a/1'] })
+  t.alike(await rows(shared), { 'agg/a/3': row(4) }, 'put and deleted in one entry')
+})
+
+test('shared: a put with a higher count replaces the row, a lower count does not', async (t) => {
+  const shared = await createShared(t)
+
+  await shared.write({ put: { 'agg/a': row(1) } })
+  await shared.write({ put: { 'agg/a': row(3) } })
+  t.alike(await rows(shared), { 'agg/a': row(3) }, 'higher')
+
+  await shared.write({ put: { 'agg/a': row(2) } })
+  t.alike(await rows(shared), { 'agg/a': row(3) }, 'lower')
+
+  const reader = await createReader(t, shared)
+  connect(t, shared.autobee, reader.autobee)
+  t.ok(await waitForRows(reader, { 'agg/a': row(3) }), 'the same for a reader that opens late')
+})
+
+test('shared: a put with an equal count replaces the row only with greater bytes', async (t) => {
+  const shared = await createShared(t)
+  const [lower, greater] = [row(1, { installs: 1 }), row(1, { installs: 2 })]
+
+  await shared.write({ put: { 'agg/a': lower } })
+  await shared.write({ put: { 'agg/a': greater } })
+  t.alike(await rows(shared), { 'agg/a': greater }, 'greater')
+
+  await shared.write({ put: { 'agg/a': lower } })
+  t.alike(await rows(shared), { 'agg/a': greater }, 'lower')
+})
+
+test('shared: two puts with an equal count give the same row in the two orders', async (t) => {
+  const [first, second] = [await createShared(t), await createShared(t)]
+  const [a, b] = [row(1, { installs: 1 }), row(1, { installs: 2 })]
+
+  for (const value of [a, b]) await first.write({ put: { 'agg/a': value } })
+  for (const value of [b, a]) await second.write({ put: { 'agg/a': value } })
+
+  t.alike(await rows(first), await rows(second))
+})
+
+test('shared: a put that is not valid changes nothing', async (t) => {
+  const shared = await createShared(t)
+  await shared.write({ put: { 'agg/a': row(1) } })
+
+  const bad = [
+    null,
+    2,
+    'x',
+    [],
+    {},
+    { value: {} },
+    { count: -1, value: {} },
+    { count: 1.5, value: {} },
+    { count: '2', value: {} },
+    { count: 1e300, value: {} },
+    { count: 2 },
+    { count: 2, value: null },
+    { count: 2, value: 2 },
+    { count: 2, value: 'x' },
+    { count: 2, value: [] }
+  ]
+  for (const value of bad) await shared.write({ put: { 'agg/a': value, 'agg/b': value } })
+  t.alike(await rows(shared), { 'agg/a': row(1) })
+
+  await shared.write({ put: { 'agg/b': row(0) } })
+  t.alike(await rows(shared), { 'agg/a': row(1), 'agg/b': row(0) }, 'and the database still works')
+})
+
+test('shared: a delete always applies, and a later put brings the row back', async (t) => {
+  const shared = await createShared(t)
+  await shared.write({ put: { 'agg/a': row(3) } })
+
+  await shared.write({ del: ['agg/a'] })
+  t.alike(await rows(shared), {})
+
+  await shared.write({ put: { 'agg/a': row(1) } })
+  t.alike(await rows(shared), { 'agg/a': row(1) }, 'also with a lower count')
 })
 
 test('shared: an entry without a value changes nothing', async (t) => {
   const shared = await createShared(t)
-  await shared.write({ put: { 'agg/a': 1 } })
+  await shared.write({ put: { 'agg/a': row(1) } })
 
   await shared.autobee.append(null) // as an ack does
 
-  await shared.write({ put: { 'agg/b': 2 } })
-  t.alike(await rows(shared), { 'agg/a': 1, 'agg/b': 2 })
+  await shared.write({ put: { 'agg/b': row(2) } })
+  t.alike(await rows(shared), { 'agg/a': row(1), 'agg/b': row(2) })
 })
 
 test('shared: keeps its keys and rows after a restart', async (t) => {
@@ -1596,7 +1766,7 @@ test('shared: keeps its keys and rows after a restart', async (t) => {
   const before = new Corestore(dir)
   const first = await createShared(t, { store: before })
   const { key, encryptionKey } = first
-  await first.write({ put: { 'agg/a': 1 } })
+  await first.write({ put: { 'agg/a': row(1) } })
   await first.close()
   t.absent(first.store.closed, 'the store of the caller stays open')
   await before.close()
@@ -1607,10 +1777,10 @@ test('shared: keeps its keys and rows after a restart', async (t) => {
 
   t.alike(second.key, key)
   t.alike(second.encryptionKey, encryptionKey)
-  t.alike(await rows(second), { 'agg/a': 1 })
+  t.alike(await rows(second), { 'agg/a': row(1) })
 
-  await second.write({ put: { 'agg/b': 2 } })
-  t.alike(await rows(second), { 'agg/a': 1, 'agg/b': 2 }, 'can still write')
+  await second.write({ put: { 'agg/b': row(2) } })
+  t.alike(await rows(second), { 'agg/a': row(1), 'agg/b': row(2) }, 'can still write')
 })
 
 test('shared: both keys come from the store', async (t) => {
@@ -1641,25 +1811,40 @@ test('shared: two databases in one store are apart', async (t) => {
   t.unlike(a.key, b.key)
   t.unlike(a.encryptionKey, b.encryptionKey)
 
-  await a.write({ put: { 'agg/a': 1 } })
-  await b.write({ put: { 'agg/b': 2 } })
-  t.alike(await rows(a), { 'agg/a': 1 })
-  t.alike(await rows(b), { 'agg/b': 2 })
+  await a.write({ put: { 'agg/a': row(1) } })
+  await b.write({ put: { 'agg/b': row(2) } })
+  t.alike(await rows(a), { 'agg/a': row(1) })
+  t.alike(await rows(b), { 'agg/b': row(2) })
 })
 
 test('shared: a reader gets the rows, also those written later', async (t) => {
   const collector = await createShared(t)
-  await collector.write({ put: { 'agg/a': 1, 'agg/b': 2 } })
+  await collector.write({ put: { 'agg/a': row(1), 'agg/b': row(2) } })
 
   const reader = await createReader(t, collector)
   connect(t, collector.autobee, reader.autobee)
-  t.ok(await waitForRows(reader, { 'agg/a': 1, 'agg/b': 2 }))
+  t.ok(await waitForRows(reader, { 'agg/a': row(1), 'agg/b': row(2) }))
 
-  await collector.write({ put: { 'agg/a': 3, 'agg/c': 4 } })
-  t.ok(await waitForRows(reader, { 'agg/a': 3, 'agg/b': 2, 'agg/c': 4 }), 'written later')
+  await collector.write({ put: { 'agg/a': row(3), 'agg/c': row(4) } })
+  t.ok(
+    await waitForRows(reader, { 'agg/a': row(3), 'agg/b': row(2), 'agg/c': row(4) }),
+    'written later'
+  )
 
   await collector.write({ del: ['agg/b'] })
-  t.ok(await waitForRows(reader, { 'agg/a': 3, 'agg/c': 4 }), 'deleted later')
+  t.ok(await waitForRows(reader, { 'agg/a': row(3), 'agg/c': row(4) }), 'deleted later')
+})
+
+test('shared: a reader gets rows with a count, and value() gives the value', async (t) => {
+  const collector = await createShared(t)
+  await collector.write({ put: { 'agg/a': row(2, { installs: 1 }) } })
+
+  const reader = await createReader(t, collector)
+  connect(t, collector.autobee, reader.autobee)
+  t.ok(await waitForRows(reader, { 'agg/a': { count: 2, value: { installs: 1 } } }))
+
+  const { value } = await reader.bee.get(b4a.from('agg/a'))
+  t.alike(Shared.value(value), { installs: 1 })
 })
 
 test('shared: a reader that opens late gets everything', async (t) => {
@@ -1667,8 +1852,8 @@ test('shared: a reader that opens late gets everything', async (t) => {
   const expected = {}
   for (let i = 0; i < 200; i++) {
     const key = 'agg/' + (i % 80)
-    expected[key] = i
-    await collector.write({ put: { [key]: i } })
+    expected[key] = row(i)
+    await collector.write({ put: { [key]: row(i) } })
   }
   await collector.write({ del: ['agg/0'] })
   delete expected['agg/0']
@@ -1677,28 +1862,28 @@ test('shared: a reader that opens late gets everything', async (t) => {
   connect(t, collector.autobee, reader.autobee)
 
   t.ok(await waitForRows(reader, expected))
-  await collector.write({ put: { 'agg/last': 1 } })
-  t.ok(await waitForRows(reader, { ...expected, 'agg/last': 1 }), 'and what comes after')
+  await collector.write({ put: { 'agg/last': row(1) } })
+  t.ok(await waitForRows(reader, { ...expected, 'agg/last': row(1) }), 'and what comes after')
 })
 
 test('shared: a reader cannot write', async (t) => {
   const collector = await createShared(t)
-  await collector.write({ put: { 'agg/a': 1 } })
+  await collector.write({ put: { 'agg/a': row(1) } })
   const reader = await createReader(t, collector)
   connect(t, collector.autobee, reader.autobee)
-  t.ok(await waitForRows(reader, { 'agg/a': 1 }))
+  t.ok(await waitForRows(reader, { 'agg/a': row(1) }))
 
-  await t.exception(reader.write({ put: { 'agg/a': 2 } }), /a reader cannot write/)
+  await t.exception(reader.write({ put: { 'agg/a': row(2) } }), /a reader cannot write/)
 
-  await collector.write({ put: { 'agg/b': 2 } })
-  t.ok(await waitForRows(reader, { 'agg/a': 1, 'agg/b': 2 }), 'reader still works')
+  await collector.write({ put: { 'agg/b': row(2) } })
+  t.ok(await waitForRows(reader, { 'agg/a': row(1), 'agg/b': row(2) }), 'reader still works')
   t.is(reader.autobee.local.length, 0, 'nothing that could reach the collector')
-  t.alike(await rows(collector), { 'agg/a': 1, 'agg/b': 2 })
+  t.alike(await rows(collector), { 'agg/a': row(1), 'agg/b': row(2) })
 })
 
 test('shared: a reader needs the right encryption key', async (t) => {
   const collector = await createShared(t)
-  await collector.write({ put: { 'agg/a': 1 } })
+  await collector.write({ put: { 'agg/a': row(1) } })
 
   const store = new Corestore(await tmp(t))
   t.teardown(() => store.close())
@@ -1716,7 +1901,7 @@ test('shared: a holder of both keys cannot change it', async (t) => {
   const collector = await createShared(t)
   const reader = await createReader(t, collector)
   connect(t, collector.autobee, reader.autobee)
-  const expected = { 'agg/a': 1, 'agg/b': 2 }
+  const expected = { 'agg/a': row(1), 'agg/b': row(2) }
   await collector.write({ put: expected })
   t.ok(await waitForRows(reader, expected))
 
@@ -1730,7 +1915,7 @@ test('shared: a holder of both keys cannot change it', async (t) => {
   // Enough entries for Autobee to skip ahead to the attacker's own version of
   // the rows, which it does from 16
   for (let i = 0; i < 40; i++) {
-    const entry = { put: { 'agg/a': 666, ['agg/fake' + i]: 666 }, del: ['agg/b'] }
+    const entry = { put: { 'agg/a': row(666), ['agg/fake' + i]: row(666) }, del: ['agg/b'] }
     await attacker.append(b4a.from(JSON.stringify(entry)), { optimistic: true })
   }
   t.is(attacker.local.length, 40)
@@ -1741,8 +1926,8 @@ test('shared: a holder of both keys cannot change it', async (t) => {
   }
 
   for (let i = 0; i < 3; i++) {
-    expected['agg/later' + i] = i
-    await collector.write({ put: { ['agg/later' + i]: i } })
+    expected['agg/later' + i] = row(i)
+    await collector.write({ put: { ['agg/later' + i]: row(i) } })
     t.ok(await waitForRows(reader, expected), 'the reader gets new rows, and only those')
     t.alike(await rows(collector), expected, 'the collector has only its own rows')
   }
@@ -1756,7 +1941,7 @@ test('shared: holds no plaintext', async (t) => {
   const store = new Corestore(await tmp(t))
   t.teardown(() => store.close())
   const shared = await createShared(t, { store })
-  await shared.write({ put: { 'agg/marker': 'marker' } })
+  await shared.write({ put: { 'agg/marker': row(1, { marker: 'marker' }) } })
   t.absent((await rawBlocks(store, shared.autobee)).includes('marker'))
 
   // The same check finds it in a database that is not encrypted
@@ -1770,7 +1955,9 @@ test('shared: holds no plaintext', async (t) => {
 
 test('shared: repl ls and cat', async (t) => {
   const collector = await createShared(t)
-  await collector.write({ put: { 'agg/1.0.0/darwin/worker/2026-12-02T10:05': { installs: 1 } } })
+  await collector.write({
+    put: { 'agg/1.0.0/darwin/worker/2026-12-02T10:05': row(1, { installs: 1 }) }
+  })
   const reader = await createReader(t, collector)
   connect(t, collector.autobee, reader.autobee)
   t.ok(await waitUntil(async () => Object.keys(await rows(reader)).length === 1))
@@ -1948,6 +2135,11 @@ function readTokenFields(count) {
   }
 }
 
+// A row of the shared database
+function row(count, value = {}) {
+  return { count, value }
+}
+
 // The DHT requests of one node, as running totals
 function requests(responses, timeouts) {
   return { dht: { game: { requests: { responses, timeouts } } } }
@@ -1989,7 +2181,7 @@ function sample(firewalled, opts) {
 async function total(collector, time = TIME) {
   const path = 'agg/1.0.0/darwin/worker/' + bucketName(time)
   const node = await collector.shared.bee.get(b4a.from(path))
-  return node === null ? null : JSON.parse(b4a.toString(node.value))
+  return node === null ? null : Shared.value(node.value)
 }
 
 // Such as 2026-12-02T10:05
