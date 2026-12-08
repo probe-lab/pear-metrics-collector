@@ -27,7 +27,9 @@ const types = require('../lib/types')
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
-const TIME = Date.now() // one time for all samples, so they share a total
+// One time for all samples, so they share a total. Its 5 minutes are over, so
+// the next count step writes the total.
+const TIME = Date.now() - 10 * MINUTE
 
 test('reads the samples of an install that joins while it runs', async (t) => {
   const net = await createNetwork(t)
@@ -1457,6 +1459,90 @@ test('totals: one per version, platform, process and 5 minutes', async (t) => {
   t.is(await run('ls agg/1.0.0/darwin/worker'), `${bucketName(earlier)}\n${bucketName(TIME)}`)
 })
 
+test('totals: a total is not written before its 5 minutes are over', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const now = Date.now()
+  const end = now - (now % (5 * MINUTE)) + 5 * MINUTE
+  const { length } = collector.shared.autobee.local
+
+  await send(0, sample({ game: true }, { time: now }))
+  await collector.summarize(now)
+  await collector.summarize(end + MINUTE - 1)
+
+  t.is(await total(collector, now), null)
+  t.is(collector.shared.autobee.local.length, length, 'no entry')
+  t.is(await repl.run(collector.installs, 'ls dirty'), bucketName(now) + '/', 'the mark stays')
+})
+
+test('totals: a total is written one time, one minute after its 5 minutes are over', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const now = Date.now()
+  const end = now - (now % (5 * MINUTE)) + 5 * MINUTE
+  const { length } = collector.shared.autobee.local
+
+  await send(0, sample({ game: true }, { time: now }))
+  await collector.summarize(now)
+  await send(0, sample({ game: false }, { time: now }))
+  await collector.summarize(end + MINUTE)
+  await collector.summarize(end + 2 * MINUTE)
+
+  t.is((await total(collector, now)).samples, 2)
+  t.is(collector.shared.autobee.local.length, length + 1, 'one entry')
+  t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)', 'the mark is gone')
+})
+
+test('totals: a late sample for a written total is written at the next count step', async (t) => {
+  const { collector, send } = await startTotals(t, 2)
+  const now = Date.now()
+  const { length } = collector.shared.autobee.local
+
+  await send(0, sample({ game: true }))
+  await collector.summarize(now)
+  t.is((await total(collector)).samples, 1)
+
+  // While the next 5 minutes run
+  await send(0, sample({ game: true }, { time: now }))
+  await send(1, sample({ game: true }))
+  await collector.summarize(now)
+
+  t.is((await total(collector)).samples, 2)
+  t.is(await total(collector, now), null, 'the running total is not written')
+  t.is(collector.shared.autobee.local.length, length + 2, 'a second entry')
+})
+
+test('totals: one count step writes its totals in one entry', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const { length } = collector.shared.autobee.local
+
+  await send(0, sample({ game: true }))
+  await send(0, sample({ game: true }, { version: '1.0.1' }))
+  await send(0, sample({ game: true }, { platform: 'linux' }))
+  await collector.summarize()
+
+  t.is(Object.keys(await rows(collector.shared)).length, 3, 'three totals')
+  t.is(collector.shared.autobee.local.length, length + 1, 'one entry')
+  t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)')
+})
+
+test('totals: a count step with more than 250 totals writes them in several entries', async (t) => {
+  const collector = await startCollector(t, await createNetwork(t))
+  const { length } = collector.shared.autobee.local
+
+  // As 251 samples of different versions leave them
+  const batch = collector.installs.write()
+  for (let i = 0; i < 251; i++) {
+    const path = `${bucketName(TIME)}/1.0.${i}/darwin/worker`
+    batch.tryPut(b4a.from(`samples/${path}/aaa/0000000001`), b4a.from('{}'))
+    batch.tryPut(b4a.from(`dirty/${path}`), b4a.from('true'))
+  }
+  await batch.flush()
+  await collector.summarize()
+
+  t.is(Object.keys(await rows(collector.shared)).length, 251, 'all totals')
+  t.is(collector.shared.autobee.local.length, length + 2, 'two entries')
+  t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)')
+})
+
 test('totals: a late sample corrects its total, up to 24 hours', async (t) => {
   const { collector, send } = await startTotals(t, 2)
   const late = Date.now() - 23 * HOUR
@@ -1687,6 +1773,52 @@ test('totals: a restart before the mark is deleted gives the same row', async (t
   t.alike(await rows(second.shared), before)
   t.is(second.shared.autobee.local.length, length, 'and it is not written again')
   t.is(await repl.run(second.installs, 'ls dirty'), '(empty)')
+})
+
+test('totals: a crash before the marks are deleted gives the same rows, and no second entry', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const { length } = collector.shared.autobee.local
+  await send(0, sample({ game: true }))
+  await send(0, sample({ game: true }, { version: '1.0.1' }))
+
+  // The write to the private database fails one time
+  const { write } = collector.installs
+  collector.installs.write = () => ({
+    tryDelete() {},
+    flush: () => Promise.reject(new Error('crash'))
+  })
+  await t.exception(collector.summarize(), /crash/)
+  collector.installs.write = write
+
+  const before = await rows(collector.shared)
+  t.is(Object.keys(before).length, 2, 'the totals are written')
+  t.is(await repl.run(collector.installs, 'ls dirty'), bucketName(TIME) + '/', 'the marks stay')
+
+  await collector.summarize()
+  t.alike(await rows(collector.shared), before)
+  t.is(collector.shared.autobee.local.length, length + 1, 'no second entry')
+  t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)')
+})
+
+test('totals: cat shows the running total of 5 minutes that are not over', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const now = Date.now()
+  const path = 'agg/1.0.0/darwin/worker/' + bucketName(now)
+  const both = [collector.shared.bee, collector.installs]
+  const run = (line) => repl.run(both, line, { total: (key) => collector.total(key) })
+
+  await send(0, sample({ game: true }, { time: now }))
+  await send(0, sample({ game: false }, { time: now }))
+  await collector.summarize(now)
+  t.is(await total(collector, now), null, 'not written')
+
+  const running = { installs: 1, samples: 2, dht: { game: { installs: 1, firewalled: 0 } } }
+  t.is(await run('cat ' + path), JSON.stringify(running, null, 2))
+  t.is(await run('cat agg/1.0.0/' + bucketName(now)), `not found: agg/1.0.0/${bucketName(now)}`)
+
+  await collector.summarize(now + 6 * MINUTE)
+  t.alike(await total(collector, now), running, 'written')
+  t.is(await run('cat ' + path), JSON.stringify(running, null, 2), 'the same total')
 })
 
 test('totals: rm removes them from the shared database', async (t) => {

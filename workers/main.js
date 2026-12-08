@@ -84,7 +84,8 @@ pipe.on('data', async (data) => {
   if (message.startsWith('repl ')) {
     const reply = await repl
       .run([collector.shared.bee, collector.installs], message.slice('repl '.length), {
-        remove: (keys) => collector.remove(keys)
+        remove: (keys) => collector.remove(keys),
+        total: (key) => collector.total(key)
       })
       .catch((err) => {
         return 'error: ' + err.message

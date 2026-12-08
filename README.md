@@ -140,7 +140,11 @@ The totals come from three kinds of rows:
 
 1. `samples/<start>/<group>/<log key>/<entry>`: what one sample adds. Counters in a sample are running totals, so this is the difference to the install's sample before it. After an app restart, counters begin at 0 again. A group is `<version>/<platform>/<process>`.
 2. `dirty/<start>/<group>`: a mark that this total has new rows. It is written together with the row, so it survives a restart.
-3. `agg/<group>/<start>`: the total, in the shared database. Once a minute, the collector adds up all rows of each marked total again, then removes the mark.
+3. `agg/<group>/<start>`: the total, in the shared database. Once a minute, the collector takes the marked totals whose 5 minutes are over. It adds up all rows of each one again, writes them in one entry (250 totals at most, then the next entry), then removes the marks.
+
+The collector writes a total after its 5 minutes are over, at the first count that is at least one minute after their end. So a reader, such as a dashboard, gets no row while the 5 minutes run. It gets the row 1 to 2 minutes after their end. The 5 minutes of a sample come from the clock of the install. A late sample marks its total again, and the next count writes it again.
+
+In the terminal, `cat agg/<group>/<start>` also shows a total that is not written yet. The collector counts it from the sample rows at that moment. `ls` lists only the totals that are written.
 
 In the shared database, a row is `{ "count": <samples>, "value": <total> }`. The collector writes a total only if it counts more samples than the row that is there. The database keeps the row with the higher count. With an equal count, it keeps the row with the greater bytes, so the result does not depend on the order. `cat` shows the value.
 
