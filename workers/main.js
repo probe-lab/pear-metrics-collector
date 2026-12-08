@@ -29,7 +29,9 @@ const bootstrap = argv(6) ? argv(6).split(',') : undefined
 
 const pipe = new FramedStream(Bare.IPC)
 const store = new Corestore(path.join(updaterConfig.dir, 'pear-runtime', 'corestore'))
-const swarm = new Hyperswarm({ bootstrap })
+// No limit on peers: the connections from installs and readers count too, and
+// at the limit the swarm does not connect to another collector again
+const swarm = new Hyperswarm({ bootstrap, maxPeers: Infinity })
 const pear = new PearRuntime({ ...updaterConfig, swarm, store })
 
 pear.updater.on('error', (err) => pipe.write('updater-error ' + err.message))
