@@ -26,6 +26,7 @@ const updaterConfig = {
 }
 
 const bootstrap = argv(6) ? argv(6).split(',') : undefined
+const maxOutage = argv(7) ? Number(argv(7)) * 60_000 : undefined // minutes
 
 const pipe = new FramedStream(Bare.IPC)
 const store = new Corestore(path.join(updaterConfig.dir, 'pear-runtime', 'corestore'))
@@ -62,7 +63,8 @@ const collector = new Collector(collectorStore, {
   swarm,
   token,
   collectorSecretKey,
-  readToken
+  readToken,
+  maxOutage
 })
 
 collector.on('accept', (key) => pipe.write('accepted ' + IdEnc.encode(key)))

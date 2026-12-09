@@ -36,16 +36,18 @@ test('reads the samples of an install that joins while it runs', async (t) => {
   const collector = await startCollector(t, net)
   const install = await createInstall(t, net)
 
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const sample = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
   await install.join()
-  await install.sample({ firewalled: true })
   await install.send()
+  await accepted
+  await install.sample({ firewalled: true })
 
   const [, value] = await sample
   t.alike(value, { type: 'sample', firewalled: true })
 })
 
-test('reads the samples of an install that sent before it started', async (t) => {
+test('saves the newest sample of an install that sent before it started, and reads the next one', async (t) => {
   const net = await createNetwork(t)
   const install = await createInstall(t, net)
   await install.join()
@@ -53,11 +55,18 @@ test('reads the samples of an install that sent before it started', async (t) =>
   await install.send()
 
   const collector = await startCollector(t, net, { ready: false })
-  const sample = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
+  const seen = []
+  collector.on('sample', (key, value) => seen.push(value))
   await collector.ready()
 
-  const [, value] = await sample
-  t.is(value.firewalled, false)
+  const latest = async () => (await collector.install(install.key))?.latest
+  t.ok(await waitUntil(latest), 'saved')
+  t.alike(await latest(), { index: 1, value: { type: 'sample', firewalled: false } })
+
+  const next = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
+  await install.sample({ firewalled: true })
+  await next
+  t.alike(seen, [{ type: 'sample', firewalled: true }], 'the sample from before is not read')
 })
 
 test('rejects an install without a valid proof, and reads no further', async (t) => {
@@ -99,18 +108,20 @@ test('ignores bad entries from a member', async (t) => {
   await other.sample({ firewalled: true })
 
   const install = await createInstall(t, net)
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   await install.join()
-  await install.core.append(await other.core.get(1)) // a real sample of another install
-  await install.core.append(b4a.from('not sealed'))
-  await install.core.append(install.seal({ type: 'unknown' }))
-  await install.sample({ firewalled: false, last: true })
+  await install.send()
+  await accepted
 
   const values = []
   collector.on('sample', (key, value) => {
     if (b4a.equals(key, install.key)) values.push(value)
   })
   const last = waitFor(collector, 'sample', (key, value) => value.last === true)
-  await install.send()
+  await install.core.append(await other.core.get(1)) // a real sample of another install
+  await install.core.append(b4a.from('not sealed'))
+  await install.core.append(install.seal({ type: 'unknown' }))
+  await install.sample({ firewalled: false, last: true })
   await last
 
   t.alike(values, [{ type: 'sample', firewalled: false, last: true }])
@@ -142,14 +153,16 @@ test('rejects entries of the wrong kind, sealed and public', async (t) => {
     t.is(await collector.install(install.key), null, `${name}: install not saved`)
 
     const member = await createInstall(t, net)
+    const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, member.key))
     await member.join()
-    await member.core.append(entry.seal({ type: 'sample', n: 1 }, member.key, wrong))
-    await member.sample({ n: 2 })
+    await member.send()
+    await accepted
 
     const values = []
     collector.on('sample', (key, value) => values.push(value))
     const last = waitFor(collector, 'sample', (key, value) => value.n === 2)
-    await member.send()
+    await member.core.append(entry.seal({ type: 'sample', n: 1 }, member.key, wrong))
+    await member.sample({ n: 2 })
     await last
     t.alike(values, [{ type: 'sample', n: 2 }], `${name}: sample of a member not read`)
   }
@@ -162,11 +175,13 @@ test('saves an accepted install and its latest sample', async (t) => {
 
   t.is(await collector.install(install.key), null, 'unknown before it joins')
 
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const second = waitFor(collector, 'sample', (key, value) => value.n === 2)
   await install.join()
+  await install.send()
+  await accepted
   await install.sample({ n: 1 })
   await install.sample({ n: 2 })
-  await install.send()
   await second
 
   const saved = await collector.install(install.key)
@@ -181,10 +196,12 @@ test('keeps the saved installs after a restart', async (t) => {
 
   const first = await startCollector(t, net, { store })
   const install = await createInstall(t, net)
+  const accepted = waitFor(first, 'accept', (key) => b4a.equals(key, install.key))
   const sample = waitFor(first, 'sample', (key) => b4a.equals(key, install.key))
   await install.join()
-  await install.sample({ n: 1 })
   await install.send()
+  await accepted
+  await install.sample({ n: 1 })
   await sample
   const saved = await first.install(install.key)
   await first.close()
@@ -201,14 +218,17 @@ test('after a restart, goes on with every saved install from its last sample', a
   const installs = await createInstalls(t, net, 33) // the blind peer lists 32 on connect
 
   const first = await startCollector(t, net, { store })
+  const accepted = Promise.all(
+    installs.map((install) => waitFor(first, 'accept', (key) => b4a.equals(key, install.key)))
+  )
   const firstSamples = Promise.all(
     installs.map((install) => waitFor(first, 'sample', (key) => b4a.equals(key, install.key)))
   )
-  for (const install of installs) {
-    await install.sample({ n: 1 })
-    await install.send()
-  }
+  for (const install of installs) await install.send()
+  await accepted
+  for (const install of installs) await install.sample({ n: 1 })
   await firstSamples
+  await first.summarize() // saves the time: the next start is after a short time away
   await first.close()
 
   // While the collector is down
@@ -233,6 +253,341 @@ test('after a restart, goes on with every saved install from its last sample', a
   t.is(accepts, 0, 'saved installs are not checked again')
 })
 
+test('start value: a new collector downloads two entries of a log with 100, and counts no old sample', async (t) => {
+  const net = await createNetwork(t)
+  const install = await createInstall(t, net)
+  await install.join()
+  for (let n = 1; n <= 99; n++) await install.sample({ ...sample({}, requests(n, 0)), n })
+  await install.send()
+  t.ok(await net.held(install.key, 100), 'the blind peer holds the log')
+
+  const collector = await startCollector(t, net, { ready: false })
+  const seen = []
+  collector.on('sample', (key, value) => seen.push(value.n))
+  await collector.ready()
+
+  const latest = async () => (await collector.install(install.key))?.latest
+  t.ok(await waitUntil(async () => (await latest()) !== undefined), 'accepted')
+  t.ok(await waitUntil(async () => (await latest()) !== null), 'the newest entry is saved')
+  t.is((await latest()).index, 99)
+  t.is((await latest()).value.n, 99)
+  t.alike(await downloaded(collector, install.key), [0, 99], 'two entries are downloaded')
+  await collector.summarize()
+  t.is(await total(collector), null, 'no old sample counts')
+
+  const next = waitFor(collector, 'sample', (key, value) => value.n === 100)
+  await install.sample({ ...sample({}, requests(105, 2)), n: 100 })
+  await next
+  await collector.summarize()
+
+  t.alike(seen, [100], 'no old sample is read')
+  t.alike(await downloaded(collector, install.key), [0, 99, 100])
+  t.alike(await total(collector), {
+    installs: 1,
+    samples: 1,
+    dht: { game: { installs: 1, requests: { responses: 6, timeouts: 2 } } }
+  })
+})
+
+test('start value: the next sample counts from 0 when its start is different', async (t) => {
+  const net = await createNetwork(t)
+  const install = await createInstall(t, net)
+  await install.join()
+  await install.sample(sample({}, requests(10, 1)))
+  await install.send()
+  t.ok(await net.held(install.key, 2), 'the blind peer holds the log')
+
+  const collector = await startCollector(t, net)
+  const latest = async () => (await collector.install(install.key))?.latest
+  t.ok(await waitUntil(latest), 'the newest entry is saved')
+
+  const next = waitFor(collector, 'sample', (key, value) => value.n === 2)
+  await install.sample({ ...sample({}, requests(4, 0)), start: TIME - MINUTE, n: 2 })
+  await next
+  await collector.summarize()
+
+  t.alike(await total(collector), {
+    installs: 1,
+    samples: 1,
+    dht: { game: { installs: 1, requests: { responses: 4, timeouts: 0 } } }
+  })
+})
+
+test('start value: a log with only the join entry has none, and its first sample counts in full', async (t) => {
+  const net = await createNetwork(t)
+  const install = await createInstall(t, net)
+  await install.join()
+  await install.send()
+  t.ok(await net.held(install.key, 1), 'the blind peer holds the log')
+
+  const collector = await startCollector(t, net, { ready: false })
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
+  await collector.ready()
+  await accepted
+
+  const first = waitFor(collector, 'sample', (key, value) => value.n === 1)
+  await install.sample({ ...sample({}, requests(10, 1)), n: 1 })
+  t.ok(await within(first), 'the first sample is read')
+  await collector.summarize()
+
+  t.alike((await total(collector))?.dht.game.requests, { responses: 10, timeouts: 1 })
+})
+
+test('start value: a newest entry that is no valid sample is none, and the next sample counts in full', async (t) => {
+  const net = await createNetwork(t)
+  const entries = [{ type: 'unknown' }, { type: 'sample', bad: true }]
+  const installs = []
+  for (const newest of entries) {
+    const install = await createInstall(t, net)
+    await install.join()
+    await install.sample(sample({}, requests(10, 1)))
+    await install.core.append(install.seal(newest))
+    await install.send()
+    t.ok(await net.held(install.key, 3), 'the blind peer holds the log')
+    installs.push(install)
+  }
+
+  const collector = await startCollector(t, net, { ready: false })
+  const seen = []
+  collector.on('sample', (key, value) => seen.push(value.n))
+  const accepted = installs.map(({ key }) =>
+    waitFor(collector, 'accept', (k) => b4a.equals(k, key))
+  )
+  await collector.ready()
+  await Promise.all(accepted)
+  const saved = async () => (await collector.install(installs[1].key)).latest
+  t.ok(await waitUntil(saved), 'a sample that does not count is saved')
+  t.is((await collector.install(installs[0].key)).latest, null, 'an entry of another kind is not')
+
+  const next = waitFor(collector, 'sample', (key, value) => value.n === 2)
+  for (const [n, install] of installs.entries()) {
+    await install.sample({ ...sample({}, requests(12, 1)), n: n + 1 })
+  }
+  await next
+  await collector.summarize()
+
+  t.alike(seen.sort(), [1, 2], 'no old entry is read')
+  for (const { key } of installs) t.alike(await downloaded(collector, key), [0, 2, 3])
+  t.alike(await total(collector), {
+    installs: 2,
+    samples: 2,
+    dht: { game: { installs: 2, requests: { responses: 24, timeouts: 2 } } }
+  })
+})
+
+test('start value: a log that grows while a new collector starts has no entry skipped or counted twice', async (t) => {
+  const net = await createNetwork(t)
+  const install = await createInstall(t, net)
+  await install.join()
+  let n = 0
+  const grow = () => install.sample({ ...sample({}, requests(++n, 0)), n })
+  while (n < 5) await grow()
+  await install.send()
+  t.ok(await net.held(install.key, 6), 'the blind peer holds the log')
+
+  const collector = await startCollector(t, net, { ready: false })
+  const seen = []
+  collector.on('sample', (key, value) => seen.push(value.n))
+  const ready = collector.ready()
+
+  // A new entry each 20 ms, until the collector has read some
+  while (seen.length < 5) {
+    await grow()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  await ready
+  t.ok(await waitUntil(() => seen.at(-1) === n), 'it reads up to the newest entry')
+  await collector.summarize()
+
+  const first = seen[0]
+  t.ok(first > 5, `the first entry that is read is a new one (${first} of ${n})`)
+  t.alike(
+    seen,
+    Array.from({ length: n + 1 - first }, (_, i) => first + i),
+    'each entry after the start value, one time'
+  )
+  const counted = await total(collector)
+  t.is(counted.samples, seen.length)
+  t.is(counted.dht.game.requests.responses, n + 1 - first, 'the change since the start value')
+})
+
+test('start value: also for an install that connects to a collector that runs, with no blind peer', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const collector = await startCollector(t, net)
+  const install = await createInstall(t, net)
+  await install.join()
+  for (let n = 1; n <= 5; n++) await install.sample({ ...sample({}, requests(n, 0)), n })
+
+  const seen = []
+  collector.on('sample', (key, value) => seen.push(value.n))
+  await install.connect()
+  const latest = async () => (await collector.install(install.key))?.latest
+  t.ok(await waitUntil(latest), 'the newest entry is saved')
+  t.is((await latest()).index, 5)
+  t.alike(await downloaded(collector, install.key), [0, 5], 'two entries are downloaded')
+
+  const next = waitFor(collector, 'sample', (key, value) => value.n === 6)
+  await install.sample({ ...sample({}, requests(8, 0)), n: 6 })
+  await next
+  await collector.summarize()
+
+  t.alike(seen, [6], 'no old sample is read')
+  t.is((await total(collector)).dht.game.requests.responses, 3, 'the change since the start value')
+})
+
+test('start value: after a restart, no entry before the saved one is downloaded', async (t) => {
+  const net = await createNetwork(t)
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const install = await createInstall(t, net)
+  await install.join()
+  await install.sample(sample({}, requests(10, 1)))
+  await install.sample({ bad: true }) // the newest sample does not count
+  await install.send()
+  t.ok(await net.held(install.key, 3), 'the blind peer holds the log')
+
+  const first = await startCollector(t, net, { store })
+  const latest = async () => (await first.install(install.key))?.latest
+  t.ok(await waitUntil(latest), 'the newest entry is saved')
+  await first.summarize()
+  await first.close()
+
+  const second = await startCollector(t, net, { store })
+  const old = async () => (await downloaded(second, install.key)).includes(1)
+  t.absent(await waitUntil(old, 1000), 'the entry before it is not downloaded')
+
+  const next = waitFor(second, 'sample', (key, value) => value.n === 3)
+  await install.sample({ ...sample({}, requests(12, 1)), n: 3 })
+  await next
+  await second.summarize()
+
+  t.alike(await downloaded(second, install.key), [0, 2, 3])
+  t.alike((await total(second)).dht.game.requests, { responses: 12, timeouts: 1 }, 'in full')
+})
+
+test('away: after 2 hours, takes the newest entry of a saved install and reads no entry that it missed', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const first = await startTotals(t, 1, { store })
+  const [install] = first.installs
+  await first.send(0, sample({}, requests(10, 1)))
+  await first.send(0, sample({}, requests(12, 1)))
+  const saved = await first.collector.install(install.key)
+
+  // The last count step was 2 hours ago
+  const batch = first.collector.installs.write()
+  batch.tryPut(b4a.from('counted'), b4a.from(JSON.stringify(Date.now() - 2 * HOUR)))
+  await batch.flush()
+  await first.collector.close()
+
+  // While the collector is down
+  for (const n of [3, 4, 5]) await install.sample({ ...sample({}, requests(10 + 2 * n, 1)), n })
+  t.ok(await first.net.held(install.key, 6), 'the blind peer holds the new samples')
+
+  const second = await startCollector(t, first.net, { store, ready: false })
+  const seen = []
+  let accepts = 0
+  second.on('sample', (key, value) => seen.push(value.n))
+  second.on('accept', () => accepts++)
+  await second.ready()
+  const latest = async () => (await second.install(install.key)).latest
+  t.ok(await waitUntil(async () => (await latest()).index === 5), 'the newest entry is saved')
+  t.alike(await downloaded(second, install.key), [0, 1, 2, 5], 'no missed entry is downloaded')
+
+  const next = waitFor(second, 'sample', (key, value) => value.n === 6)
+  await install.sample({ ...sample({}, requests(23, 2)), n: 6 })
+  await next
+  await second.summarize()
+
+  t.alike(seen, [6], 'no missed entry is read')
+  t.is(accepts, 0, 'the saved install is not checked again')
+  t.is((await second.install(install.key)).accepted, saved.accepted, 'its rows stay')
+  t.alike(
+    await total(second),
+    {
+      installs: 1,
+      samples: 3,
+      dht: { game: { installs: 1, requests: { responses: 15, timeouts: 2 } } }
+    },
+    'the samples from before, and the change since the newest entry'
+  )
+})
+
+test('away: with no saved time, starts as after a long time away', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const first = await startTotals(t, 1, { store })
+  const [install] = first.installs
+  await first.send(0, sample({}, requests(10, 1)))
+  await first.collector.close() // before its first count step
+
+  // While the collector is down
+  for (const n of [2, 3]) await install.sample({ ...sample({}, requests(10 * n, 1)), n })
+  t.ok(await first.net.held(install.key, 4), 'the blind peer holds the new samples')
+
+  const second = await startCollector(t, first.net, { store, ready: false })
+  const seen = []
+  second.on('sample', (key, value) => seen.push(value.n))
+  await second.ready()
+  const latest = async () => (await second.install(install.key)).latest
+  t.ok(await waitUntil(async () => (await latest()).index === 3), 'the newest entry is saved')
+
+  t.alike(await downloaded(second, install.key), [0, 1, 3], 'no missed entry is downloaded')
+  t.alike(seen, [], 'no missed entry is read')
+})
+
+test('away: after 10 minutes, reads and counts each entry that it missed', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const first = await startTotals(t, 1, { store })
+  const [install] = first.installs
+  await first.send(0, sample({}, requests(10, 1)))
+  await first.send(0, sample({}, requests(12, 1)))
+  await first.collector.summarize(Date.now() - 10 * MINUTE) // the last count step
+  await first.collector.close()
+
+  // While the collector is down
+  for (const n of [3, 4, 5]) await install.sample({ ...sample({}, requests(10 + 2 * n, 1)), n })
+  t.ok(await first.net.held(install.key, 6), 'the blind peer holds the new samples')
+
+  const second = await startCollector(t, first.net, { store, ready: false })
+  const seen = []
+  second.on('sample', (key, value) => seen.push(value.n))
+  await second.ready()
+  t.ok(await waitUntil(() => seen.length >= 3), 'it reads the entries')
+  await second.summarize()
+
+  t.alike(seen, [3, 4, 5])
+  t.alike(await total(second), {
+    installs: 1,
+    samples: 5,
+    dht: { game: { installs: 1, requests: { responses: 20, timeouts: 1 } } }
+  })
+})
+
+test('away: the limit can be set, and with 0 the missed entries are read after any time', async (t) => {
+  for (const maxOutage of [0, 3 * HOUR]) {
+    const store = new Corestore(await tmp(t))
+    t.teardown(() => store.close())
+    const first = await startTotals(t, 1, { store })
+    const [install] = first.installs
+    await first.send(0, sample({}, requests(10, 1)))
+    await first.collector.summarize(Date.now() - 2 * HOUR) // the last count step
+    await first.collector.close()
+
+    // While the collector is down
+    for (const n of [2, 3]) await install.sample({ ...sample({}, requests(10 * n, 1)), n })
+    t.ok(await first.net.held(install.key, 4), 'the blind peer holds the new samples')
+
+    const second = await startCollector(t, first.net, { store, maxOutage, ready: false })
+    const seen = []
+    second.on('sample', (key, value) => seen.push(value.n))
+    await second.ready()
+    t.ok(await waitUntil(() => seen.length >= 2), `limit ${maxOutage}: it reads the entries`)
+    t.alike(seen, [2, 3])
+  }
+})
+
 test('direct: reads the samples of an install that connects to it, with no blind peer', async (t) => {
   const net = await createNetwork(t, { direct: true })
   const collector = await startCollector(t, net)
@@ -241,9 +596,9 @@ test('direct: reads the samples of an install that connects to it, with no blind
   const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const first = waitFor(collector, 'sample', (key, value) => value.n === 1)
   await install.join()
-  await install.sample({ n: 1 })
   await install.connect()
   await accepted
+  await install.sample({ n: 1 })
   await first
 
   const second = waitFor(collector, 'sample', (key, value) => value.n === 2)
@@ -282,10 +637,12 @@ test('direct: an install that also sends to the blind peer is read one time', as
   collector.on('sample', (key, value) => seen.push(value.n))
   collector.on('accept', () => accepts++)
 
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const first = waitFor(collector, 'sample', (key, value) => value.n === 1)
   await install.join()
-  await install.sample({ ...sample({}, requests(10, 1)), n: 1 })
   await install.send()
+  await accepted
+  await install.sample({ ...sample({}, requests(10, 1)), n: 1 })
   await first
 
   // The collector has the log from the blind peer, and gets a second notice
@@ -308,10 +665,13 @@ test('direct: after a restart, goes on with an install that connects again', asy
   await install.join()
 
   const first = await startCollector(t, net, { store })
+  const accepted = waitFor(first, 'accept', (key) => b4a.equals(key, install.key))
   const sample = waitFor(first, 'sample', (key, value) => value.n === 1)
-  await install.sample({ n: 1 })
   await install.connect()
+  await accepted
+  await install.sample({ n: 1 })
   await sample
+  await first.summarize() // saves the time: the next start is after a short time away
   await first.close()
   await first.swarm.destroy() // the next start has a new swarm, with a new key
 
@@ -364,10 +724,12 @@ test('direct: a peer without the key of the private database cannot download it'
   const net = await createNetwork(t, { direct: true })
   const collector = await startCollector(t, net)
   const install = await createInstall(t, net)
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const saved = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
   await install.join()
-  await install.sample({ n: 1 })
   await install.connect()
+  await accepted
+  await install.sample({ n: 1 })
   await saved
 
   const database = collector.installs.core
@@ -415,10 +777,12 @@ test('direct: an install that names its log gets a channel for that log only', a
   for (let i = 0; i < 3; i++) await send(i, sample({}))
 
   const install = await createInstall(t, net)
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const saved = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
   await install.join()
-  await install.sample({ firewalled: true })
   await install.connect()
+  await accepted
+  await install.sample({ firewalled: true })
   await saved
 
   t.is(install.offered.length, 0, 'no other core is offered to it')
@@ -459,10 +823,12 @@ test('direct: an install and a reader work with one collector at the same time',
   t.ok(await waitUntil(() => reader.connected), 'the reader is connected to the collector')
 
   const install = await createInstall(t, net)
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const saved = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
   await install.join()
-  await install.sample(sample({ game: true }))
   t.is(await install.connect(), 1, 'the install is connected to the collector')
+  await accepted
+  await install.sample(sample({ game: true }))
   await saved
   await collector.summarize()
   const totals = await rows(collector.shared)
@@ -604,9 +970,9 @@ test('blind peer offline: reads the samples of an install that connects to it', 
   const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const first = waitFor(collector, 'sample', (key, value) => value.n === 1)
   await install.join()
-  await install.sample({ n: 1 })
   t.is(await install.connect(), 1, 'connected to the collector')
   t.ok(await within(accepted), 'accepted')
+  await install.sample({ n: 1 })
   t.ok(await within(first), 'the sample is read')
 })
 
@@ -621,12 +987,12 @@ test('blind peer offline: gets a log from the blind peer when it starts again', 
   await net.stop()
 
   const collector = await startCollector(t, net, { ready: false })
-  const sample = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
   t.ok(await within(collector.ready().then(() => true)), 'it opens')
 
   await net.start()
-  const [, value] = await sample
-  t.is(value.n, 1, 'the sample from the blind peer')
+  const latest = async () => (await collector.install(install.key))?.latest
+  t.ok(await waitUntil(latest), 'it accepts the log from the blind peer')
+  t.is((await latest()).value.n, 1, 'and saves its newest sample')
 })
 
 test('blind peer offline: the collector closes', async (t) => {
@@ -637,7 +1003,7 @@ test('blind peer offline: the collector closes', async (t) => {
   t.ok(await within(collector.close().then(() => true)), 'it closes')
 })
 
-test('two collectors at one blind peer get all samples', async (t) => {
+test('two collectors at one blind peer get each sample from after their start', async (t) => {
   const net = await createNetwork(t)
   const early = await createInstall(t, net)
   const late = await createInstall(t, net)
@@ -645,26 +1011,32 @@ test('two collectors at one blind peer get all samples', async (t) => {
   const second = await startCollector(t, net, { ready: false })
 
   const seen = [[], []]
-  first.on('sample', (key, value) => seen[0].push(value.n))
-  second.on('sample', (key, value) => seen[1].push(value.n))
+  const accepts = [0, 0]
+  for (const [i, collector] of [first, second].entries()) {
+    collector.on('sample', (key, value) => seen[i].push(value.n))
+    collector.on('accept', () => accepts[i]++)
+  }
 
   // Before the second collector starts
   await early.join()
-  await early.sample({ n: 1 })
   await early.send()
+  t.ok(await waitUntil(() => accepts[0] === 1), 'the first accepts the install')
+  await early.sample({ n: 1 })
   t.ok(await waitUntil(() => seen[0].length === 1), 'the first gets it')
   await second.ready()
+  const latest = async () => (await second.install(early.key))?.latest
+  t.ok(await waitUntil(latest), 'the second saves it as the newest sample')
 
   // While the two run: a new entry in a log that they have, and a new log
   await early.sample({ n: 2 })
   await late.join()
-  await late.sample({ n: 3 })
   await late.send()
+  t.ok(await waitUntil(() => accepts[0] === 2 && accepts[1] === 2), 'the two accept the new log')
+  await late.sample({ n: 3 })
 
-  for (const [i, name] of ['first', 'second'].entries()) {
-    await waitUntil(() => seen[i].length >= 3)
-    t.alike(seen[i].sort(), [1, 2, 3], `the ${name} collector has all samples`)
-  }
+  await waitUntil(() => seen[0].length >= 3 && seen[1].length >= 2)
+  t.alike(seen[0].sort(), [1, 2, 3], 'the first collector has all samples')
+  t.alike(seen[1].sort(), [2, 3], 'the second collector has the samples from after its start')
 })
 
 test('collectors: one that starts later gets an install that stopped from another one', async (t) => {
@@ -672,10 +1044,12 @@ test('collectors: one that starts later gets an install that stopped from anothe
   const first = await startCollector(t, net)
   const install = await createInstall(t, net)
 
+  const accepted = waitFor(first, 'accept', (key) => b4a.equals(key, install.key))
   const last = waitFor(first, 'sample', (key, value) => value.n === 5)
   await install.join()
-  for (let n = 1; n <= 5; n++) await install.sample({ n })
   await install.connect()
+  await accepted
+  for (let n = 1; n <= 5; n++) await install.sample({ n })
   await last
   await install.close()
 
@@ -684,19 +1058,23 @@ test('collectors: one that starts later gets an install that stopped from anothe
   late.on('sample', (key, value) => seen.push(value.n))
   await late.ready()
 
-  t.ok(await waitUntil(() => seen.length >= 5), 'it reads the samples')
-  t.alike(seen, [1, 2, 3, 4, 5])
-  t.ok(await late.install(install.key), 'saved')
+  const latest = async () => (await late.install(install.key))?.latest
+  t.ok(await waitUntil(latest), 'it accepts the install, and saves its newest sample')
+  t.alike(await latest(), { index: 5, value: { type: 'sample', n: 5 } })
+  t.alike(await downloaded(late, install.key), [0, 5], 'it downloads two entries')
+  t.alike(seen, [], 'it reads no old sample')
 })
 
 test('collectors: sealed, a peer without the collector secret key gets no list and no log', async (t) => {
   const net = await createNetwork(t, { direct: true })
   const collector = await startCollector(t, net)
   const install = await createInstall(t, net)
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const saved = waitFor(collector, 'sample', (key, value) => value.n === 1)
   await install.join()
-  await install.sample({ n: 1 })
   await install.connect()
+  await accepted
+  await install.sample({ n: 1 })
   await saved
 
   // The keys that the app token gives: the one of the session of the
@@ -745,22 +1123,22 @@ test('collectors: public, a peer with only the app token gets the list', async (
   const net = await createNetwork(t, { sealed: false, direct: true })
   const collector = await startCollector(t, net)
   const install = await createInstall(t, net)
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const saved = waitFor(collector, 'sample', (key, value) => value.n === 1)
   await install.join()
-  await install.sample({ n: 1 })
   await install.connect()
+  await accepted
+  await install.sample({ n: 1 })
   await saved
   await install.close()
 
   // A collector of someone else: the same app token, a secret key of its own
   const { secretKey } = crypto.encryptionKeyPair()
-  const other = await startCollector(t, net, { collectorSecretKey: secretKey, ready: false })
-  const seen = []
-  other.on('sample', (key, value) => seen.push(value.n))
-  await other.ready()
+  const other = await startCollector(t, net, { collectorSecretKey: secretKey })
 
-  t.ok(await waitUntil(() => seen.length >= 1), 'it reads the sample of the install')
-  t.ok(await other.install(install.key), 'saved')
+  const latest = async () => (await other.install(install.key))?.latest
+  t.ok(await waitUntil(latest), 'it accepts the install')
+  t.is((await latest()).value.n, 1, 'and saves its newest sample')
 })
 
 test('collectors: five get all installs when each install connects to three', async (t) => {
@@ -775,12 +1153,13 @@ test('collectors: five get all installs when each install connects to three', as
     collector.on('accept', () => accepts[i]++)
   }
 
-  // One sample before the connect and one after it
+  // Two samples, after each collector has the log
   for (let i = 0; i < 10; i++) {
     const install = await createInstall(t, net)
     await install.join()
-    await install.sample(sample({ game: true }))
     await install.connect([0, 1, 2].map((j) => collectors[(i + j) % 5]))
+    await waitUntil(() => accepts.every((count) => count === i + 1))
+    await install.sample(sample({ game: true }))
     await install.sample(sample({ game: true }))
   }
 
@@ -808,10 +1187,12 @@ test('collectors: two do not send a notice back and forth', async (t) => {
   await waitUntil(() => second.shared.autobee.writable)
   const sent = [first, second].map((collector) => collector._wakeup.stats.wireAnnounce.tx)
 
+  const accepted = waitFor(second, 'accept', (key) => b4a.equals(key, install.key))
   const copied = waitFor(second, 'sample', (key, value) => value.n === 1)
   await install.join()
-  await install.sample({ n: 1 })
   await install.connect([first])
+  await accepted
+  await install.sample({ n: 1 })
   await copied
 
   const next = waitFor(second, 'sample', (key, value) => value.n === 2)
@@ -910,10 +1291,12 @@ test('writers: a second collector becomes a writer, and its totals get to the fi
 
   // Only the second counts the total
   const install = await createInstall(t, net)
+  const accepted = waitFor(second, 'accept', (key) => b4a.equals(key, install.key))
   const saved = waitFor(second, 'sample', (key) => b4a.equals(key, install.key))
   await install.join()
-  await install.sample(sample({ game: true }))
   await install.connect([second])
+  await accepted
+  await install.sample(sample({ game: true }))
   await saved
   await second.summarize()
   t.is((await total(second)).installs, 1)
@@ -936,10 +1319,12 @@ test('writers: a collector that is not a writer yet keeps its totals for later',
 
   const second = await startCollector(t, net)
   const install = await createInstall(t, net)
+  const accepted = waitFor(second, 'accept', (key) => b4a.equals(key, install.key))
   const saved = waitFor(second, 'sample', (key) => b4a.equals(key, install.key))
   await install.join()
-  await install.sample(sample({ game: true }))
   await install.connect()
+  await accepted
+  await install.sample(sample({ game: true }))
   await saved
 
   await second.summarize()
@@ -1115,10 +1500,12 @@ test('writers: public, a peer in the session of the collectors cannot become a w
 
   // Time for the collector to add it
   const install = await createInstall(t, net, null)
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const saved = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
   await install.join()
-  await install.sample({ n: 1 })
   await install.connect()
+  await accepted
+  await install.sample({ n: 1 })
   await saved
 
   t.alike(await rows(collector.shared), { 'agg/a': row(1) }, 'no writer is added')
@@ -1134,10 +1521,16 @@ test('writers: two collectors with different logs of one total keep the higher c
 
   // The two have the first install, and the second collector counts
   const one = await createInstall(t, net)
+  const accepts = (install) =>
+    [first, second].map((collector) =>
+      waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
+    )
+  const accepted = accepts(one)
   const both = [first, second].map((collector) => waitFor(collector, 'sample', () => true))
   await one.join()
-  await one.sample(sample({ game: true }))
   await one.connect()
+  await Promise.all(accepted)
+  await one.sample(sample({ game: true }))
   await Promise.all(both)
   await second.summarize()
   t.is((await total(second)).samples, 1)
@@ -1145,10 +1538,12 @@ test('writers: two collectors with different logs of one total keep the higher c
   // The first collector counts with one more install
   const two = await createInstall(t, net)
   const has = (key) => b4a.equals(key, two.key)
+  const named = accepts(two)
   const [saved, copied] = [first, second].map((collector) => waitFor(collector, 'sample', has))
   await two.join()
-  await two.sample(sample({ game: false }))
   await two.connect([first])
+  await Promise.all(named)
+  await two.sample(sample({ game: false }))
   await saved
   await first.summarize()
   t.is((await total(first)).samples, 2)
@@ -1179,6 +1574,48 @@ test('writers: a new collector with empty storage has all old totals', async (t)
   const totals = await rows(first.shared)
   t.is(Object.keys(totals).length, 65, 'the totals and the new writer')
   t.ok(await waitForRows(late.shared, totals))
+})
+
+test('writers: a new collector does not replace an old total that counts more samples', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const first = await startCollector(t, net)
+  const install = await createInstall(t, net)
+  const accepted = waitFor(first, 'accept', (key) => b4a.equals(key, install.key))
+  await install.join()
+  await install.connect()
+  await accepted
+  const third = waitFor(first, 'sample', (key, value) => value.n === 3)
+  for (const n of [1, 2, 3]) await install.sample({ ...sample({}, requests(10 * n, 0)), n })
+  await third
+  await first.summarize()
+  t.is((await total(first)).samples, 3)
+
+  // It gets the log from the first, and its newest entry is the start value
+  const late = await startCollector(t, net)
+  t.ok(await waitUntil(() => late.shared.autobee.writable), 'the first adds it')
+  const totals = await rows(first.shared)
+  t.ok(await waitForRows(late.shared, totals), 'it has the old total')
+  t.ok(await waitUntil(async () => (await late.install(install.key))?.latest), 'and the log')
+
+  // One more sample in the same 5 minutes. The first does not count again.
+  const next = waitFor(late, 'sample', (key, value) => value.n === 4)
+  await install.sample({ ...sample({}, requests(45, 0)), n: 4 })
+  await next
+  const key = 'agg/1.0.0/darwin/worker/' + bucketName(TIME)
+  t.alike(
+    await late.total(key),
+    {
+      installs: 1,
+      samples: 1,
+      dht: { game: { installs: 1, requests: { responses: 15, timeouts: 0 } } }
+    },
+    'it counts the new sample only'
+  )
+  const { length } = late.shared.autobee.local
+  await late.summarize()
+
+  t.is(late.shared.autobee.local.length, length, 'it writes no total')
+  t.alike(await rows(late.shared), totals, 'the old total stays')
 })
 
 test('writers: a collector that was away reads and writes each row when no peer is online', async (t) => {
@@ -1473,12 +1910,12 @@ test('totals: counters go on when the collector restarts', async (t) => {
   t.teardown(() => store.close())
   const first = await startTotals(t, 1, { store })
   await first.send(0, sample({}, requests(10, 1)))
-  await first.send(0, { bad: true }) // the latest sample does not count
+  await first.collector.summarize() // saves the time: the next start is after a short time away
   await first.collector.close()
 
   const second = await startCollector(t, first.net, { store })
-  const next = waitFor(second, 'sample', (key, value) => value.n === 3)
-  await first.installs[0].sample({ ...sample({}, requests(12, 1)), n: 3 })
+  const next = waitFor(second, 'sample', (key, value) => value.n === 2)
+  await first.installs[0].sample({ ...sample({}, requests(12, 1)), n: 2 })
   await next
   await second.summarize()
 
@@ -1756,8 +2193,9 @@ test('totals: samples that are read again count once', async (t) => {
   await first.collector.summarize()
   const before = await total(first.collector)
 
-  // Without the install's rows, the log is read again from the start
-  await repl.run(first.collector.installs, 'rm -r inst', {
+  // Without the latest row of the install, the log is read again from the start
+  const id = IdEnc.encode(first.installs[0].key)
+  await repl.run(first.collector.installs, `rm inst/${id}/latest`, {
     remove: (keys) => first.collector.remove(keys)
   })
   await first.collector.close()
@@ -1801,7 +2239,11 @@ test('totals: are in the shared database, and nothing else is', async (t) => {
     [path]: row(2, { installs: 2, samples: 2, dht: { game: { installs: 2, firewalled: 1 } } })
   }
   t.alike(await rows(collector.shared), expected)
-  t.is(await repl.run(collector.installs, 'ls'), 'inst/\nsamples/', 'no totals with the installs')
+  t.is(
+    await repl.run(collector.installs, 'ls'),
+    'counted\ninst/\nsamples/',
+    'no totals with the installs'
+  )
 
   const reader = await createReader(t, collector.shared)
   connect(t, collector.shared.autobee, reader.autobee)
@@ -1857,12 +2299,14 @@ test('totals: a crash before the marks are deleted gives the same rows, and no s
   await send(0, sample({ game: true }))
   await send(0, sample({ game: true }, { version: '1.0.1' }))
 
-  // The write to the private database fails one time
+  // The write to the private database that deletes the marks fails one
+  // time. The write before it saves the time of the count step.
   const { write } = collector.installs
-  collector.installs.write = () => ({
-    tryDelete() {},
-    flush: () => Promise.reject(new Error('crash'))
-  })
+  let writes = 0
+  collector.installs.write = () =>
+    ++writes === 1
+      ? write.call(collector.installs)
+      : { tryDelete() {}, flush: () => Promise.reject(new Error('crash')) }
   await t.exception(collector.summarize(), /crash/)
   collector.installs.write = write
 
@@ -1904,13 +2348,13 @@ test('totals: rm removes them from the shared database', async (t) => {
 
   const both = [collector.shared.bee, collector.installs]
   const run = (line) => repl.run(both, line, { remove: (keys) => collector.remove(keys) })
-  t.is(await run('ls'), 'agg/\ninst/\nsamples/', 'both databases as one')
+  t.is(await run('ls'), 'agg/\ncounted\ninst/\nsamples/', 'both databases as one')
   t.ok((await run('cat agg/1.0.0/darwin/worker/' + bucketName(TIME))).includes('"installs": 1'))
   t.ok((await run('ls inst')).endsWith('/'), 'the second database')
 
   t.is(await run('rm -r agg'), 'removed 1 row')
   t.is(await total(collector), null)
-  t.is(await run('ls'), 'inst/\nsamples/')
+  t.is(await run('ls'), 'counted\ninst/\nsamples/')
 })
 
 test('totals: a removed total comes back with the next sample', async (t) => {
@@ -2202,10 +2646,12 @@ test('repl: reads what the collector saved', async (t) => {
   const net = await createNetwork(t)
   const collector = await startCollector(t, net)
   const install = await createInstall(t, net)
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const sample = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
   await install.join()
-  await install.sample({ dht: { game: { firewalled: false } } })
   await install.send()
+  await accepted
+  await install.sample({ dht: { game: { firewalled: false } } })
   await sample
 
   const id = IdEnc.encode(install.key)
@@ -2256,10 +2702,12 @@ test('a removed install comes back with its next sample', async (t) => {
   const net = await createNetwork(t)
   const collector = await startCollector(t, net)
   const install = await createInstall(t, net)
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const first = waitFor(collector, 'sample', (key, value) => value.n === 1)
   await install.join()
-  await install.sample({ n: 1 })
   await install.send()
+  await accepted
+  await install.sample({ n: 1 })
   await first
 
   const remove = (keys) => collector.remove(keys)
@@ -2878,7 +3326,13 @@ async function startTotals(t, count, { net = null, ...opts } = {}) {
   if (net === null) net = await createNetwork(t)
   const collector = await startCollector(t, net, opts)
   const installs = await createInstalls(t, net, count)
+  // Before the first sample: the newest sample of a log that the collector
+  // sees for the first time does not count
+  const accepted = installs.map(({ key }) =>
+    waitFor(collector, 'accept', (k) => b4a.equals(k, key))
+  )
   for (const install of installs) await install.send()
+  await Promise.all(accepted)
 
   let n = 0
   async function send(i, value) {
@@ -2909,6 +3363,14 @@ async function total(collector, time = TIME) {
   const path = 'agg/1.0.0/darwin/worker/' + bucketName(time)
   const node = await collector.shared.bee.get(b4a.from(path))
   return node === null ? null : Shared.value(node.value)
+}
+
+// The entries of a log that a collector has
+async function downloaded(collector, key) {
+  const core = collector.logs.get(b4a.toString(key, 'hex'))
+  const entries = []
+  for (let i = 0; i < core.length; i++) if (await core.has(i)) entries.push(i)
+  return entries
 }
 
 // Such as 2026-12-02T10:05
@@ -3014,10 +3476,12 @@ async function startDirectTotalsWithToken(t) {
 
   const collector = await startCollector(t, net, { store })
   const install = await createInstall(t, net)
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
   const saved = waitFor(collector, 'sample', (key, value) => value.n === 1)
   await install.join()
-  await install.sample({ ...sample({ game: true }), n: 1 })
   await install.connect()
+  await accepted
+  await install.sample({ ...sample({ game: true }), n: 1 })
   await saved
   await collector.summarize()
   const totals = await rows(collector.shared)
@@ -3232,7 +3696,13 @@ async function createNetwork(t, { sealed = true, direct = false } = {}) {
 async function startCollector(
   t,
   net,
-  { store = null, ready = true, interval, collectorSecretKey = net.collectorKeyPair.secretKey } = {}
+  {
+    store = null,
+    ready = true,
+    interval,
+    maxOutage,
+    collectorSecretKey = net.collectorKeyPair.secretKey
+  } = {}
 ) {
   if (store === null) {
     store = new Corestore(await tmp(t))
@@ -3248,7 +3718,8 @@ async function startCollector(
     token: net.token,
     collectorSecretKey,
     readToken: net.readToken,
-    interval
+    interval,
+    maxOutage
   })
 
   t.teardown(

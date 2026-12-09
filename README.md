@@ -14,6 +14,7 @@ This package is in early development. It announces itself on a DHT topic of the 
 ## Table of Contents
 
 - [Usage](#usage)
+  - [Old samples](#old-samples)
   - [Several collectors](#several-collectors)
   - [Try it locally](#try-it-locally)
 - [Related Repositories](#related-repositories)
@@ -52,7 +53,7 @@ npm start -- --storage ./collector --init --blind-peer <blind peer key>
 npm start -- --storage ./collector --init
 ```
 
-The collector announces itself on a DHT topic that is made from the app token. An install that connects to it there gives it its log directly. [pear-metrics] connects to three collectors at most. With blind peers in the app token, installs also put their logs on the blind peers, and the collector reads from them what it missed while it was offline.
+The collector announces itself on a DHT topic that is made from the app token. An install that connects to it there gives it its log directly. [pear-metrics] connects to three collectors at most. With blind peers in the app token, installs also put their logs on the blind peers, and the collector reads from them what it missed while it was offline, after an outage of one hour or less (see [Old samples](#old-samples)).
 
 The app token sets one of two scenarios. Without `--public` it is sealed. Add `--public` to `--init` for the public scenario:
 
@@ -150,9 +151,26 @@ In the shared database, a row is `{ "count": <samples>, "value": <total> }`. The
 
 A row depends only on the install's log, so a sample that is read twice makes the same row again. If a sample is bad, the next one makes up for it. A late sample corrects the total. Samples more than 24 hours late are not counted, so older rows are removed. This does not free disk space, because the database only grows.
 
+### Old samples
+
+A collector does not read the samples that a log had before the collector saw it. From a new log it downloads two entries: the first one, which shows that the install joined with the app secret, and the newest one. The newest sample is the start value of the counters. The collector saves it as `inst/<log key>/latest` and does not count it, so it prints `accepted` and no `sample` line. It counts from the next sample. For a counter, that is the difference to the start value. A log with no sample has no start value, and its first sample counts with its full counters. The same applies when the newest entry is not a valid sample: the next sample counts with its full counters.
+
+This is the same for a log from an install, from a blind peer and from another collector. The totals of a new collector start with the 5 minutes of its start. The totals of the time before are in the shared database, if a collector was online at that time. Samples that no collector read at their time are in no total.
+
+`cat inst/<log key>/latest` shows a start value like each other sample. The row does not say that the sample was not counted.
+
+Once a minute, at the count, the collector saves the time in the row `counted`. At its next start, it compares that time with the clock:
+
+| Time since the last count            | What the collector does with each saved log                              |
+| ------------------------------------ | ------------------------------------------------------------------------ |
+| One hour or less                     | It reads and counts each entry that it missed                            |
+| More than one hour, or no saved time | It downloads the newest entry as the start value, and no entry before it |
+
+`--max-outage <minutes>` sets this limit. With `--max-outage 0`, the collector reads the entries that it missed after an outage of any length. With a limit above 0, the 5 minutes of a longer outage have no totals from this collector. A collector that was online at that time has them.
+
 ### Several collectors
 
-More than one collector can run for one app. An install connects to three collectors at most, so a collector does not get each install directly. The collectors find each other on the topic of the app. Each collector tells the others which install logs it accepted, and they copy the entries that they miss. A collector that starts later also gets the installs that stopped before it started, if one other collector is online.
+More than one collector can run for one app. An install connects to three collectors at most, so a collector does not get each install directly. The collectors find each other on the topic of the app. Each collector tells the others which install logs it accepted. A collector that gets a new log this way copies its first and its newest entry, and then each new entry. A collector that starts later also gets the installs that stopped before it started, if one other collector is online. It does not count their old samples (see [Old samples](#old-samples)).
 
 A second collector needs a copy of `collector.json` from the first one, and its own storage directory:
 
