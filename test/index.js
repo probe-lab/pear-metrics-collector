@@ -760,6 +760,180 @@ test('retention: a new collector takes the newest entry of a pear-metrics instal
   t.ok(await waitUntil(() => seen.length >= 1), 'it counts the next one')
 })
 
+test('dropped: goes on at the newest entry when the install dropped entries that it did not read', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const install = await createInstall(t, net)
+  await install.join()
+  await readFirstSample(t, net, store, install)
+
+  // While the collector is down: the install drops entries 2 and 3
+  for (const n of [2, 3, 4]) await install.sample({ ...sample({}, requests(10 * n, 1)), n })
+  await install.core.clear(2, 4)
+  t.absent(await install.core.has(2), 'the install has no entry 2')
+
+  const second = await startCollector(t, net, { store, recheck: 100 })
+  const seen = []
+  second.on('sample', (key, value) => seen.push(value.n))
+  await install.connect()
+
+  const latest = async () => (await second.install(install.key)).latest
+  t.ok(await waitUntil(async () => (await latest()).index === 4), 'the newest entry is the start')
+  const next = waitFor(second, 'sample', (key, value) => value.n === 5)
+  await install.sample({ ...sample({}, requests(50, 2)), n: 5 })
+  t.ok(await within(next, 20000), 'it reads the next sample')
+  await second.summarize()
+
+  t.alike(seen, [5], 'the newest entry is not counted')
+  t.alike(await downloaded(second, install.key), [0, 1, 4, 5])
+  t.alike(
+    (await total(second)).dht.game.requests,
+    { responses: 20, timeouts: 2 },
+    'the sample from before, and the change since the newest entry'
+  )
+})
+
+test('dropped: goes on at the newest entry when the blind peer cleared the log, with no install connected', async (t) => {
+  const net = await createNetwork(t)
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const install = await createInstall(t, net)
+  await install.join()
+  await install.send()
+  await readFirstSample(t, net, store, install)
+
+  // While the collector is down: the blind peer gets entries 2 and 3, then
+  // clears the log, as above its disk limit. The install sends only to it.
+  // The store of the collector has the length of the log: a blind peer that
+  // cleared it cannot prove a length to a log that is older than the clear.
+  for (const n of [2, 3]) await install.sample({ ...sample({}, requests(10 * n, 1)), n })
+  t.ok(await net.held(install.key, 4), 'the blind peer holds the new samples')
+  await getLength(t, store, install)
+  t.ok(await net.clear(install.key), 'the blind peer clears the log')
+
+  const second = await startCollector(t, net, { store, recheck: 100 })
+  const seen = []
+  second.on('sample', (key, value) => seen.push(value.n))
+  const peer = () => second.logs.get(b4a.toString(install.key, 'hex')).peers.length > 0
+  t.ok(await waitUntil(peer), 'it follows the log at the blind peer')
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  t.is((await second.install(install.key)).latest.index, 1, 'no entry to start from yet')
+
+  await install.sample({ ...sample({}, requests(40, 1)), n: 4 })
+  const latest = async () => (await second.install(install.key)).latest
+  t.ok(await waitUntil(async () => (await latest()).index === 4), 'the new entry is the start')
+  const next = waitFor(second, 'sample', (key, value) => value.n === 5)
+  await install.sample({ ...sample({}, requests(50, 2)), n: 5 })
+  t.ok(await within(next, 20000), 'it reads the next sample')
+  await second.summarize()
+
+  t.alike(seen, [5], 'the start is not counted')
+  t.alike(await downloaded(second, install.key), [0, 1, 4, 5])
+  t.alike(
+    (await total(second)).dht.game.requests,
+    { responses: 20, timeouts: 2 },
+    'the sample from before, and the change since the start'
+  )
+})
+
+test('dropped: a new collector does not reject a log without the join entry, and takes it from the install', async (t) => {
+  const net = await createNetwork(t)
+  const install = await createInstall(t, net)
+  await install.join()
+  await install.sample({ n: 1 })
+  await install.send()
+  t.ok(await net.held(install.key, 2), 'the blind peer holds the log')
+  t.ok(await net.clear(install.key), 'the blind peer clears the log')
+
+  const collector = await startCollector(t, net, { recheck: 1000, ready: false })
+  const id = b4a.toString(install.key, 'hex')
+  let rejects = 0
+  collector.on('reject', () => rejects++)
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
+  await collector.ready()
+  await collector.swarm.flush()
+
+  t.ok(await waitUntil(() => collector.logs.has(id)), 'the blind peer names it')
+  t.ok(await waitUntil(() => !collector.logs.has(id)), 'it does not wait for the join entry')
+  t.is(rejects, 0, 'not rejected')
+  t.is(await collector.install(install.key), null, 'not saved')
+
+  await install.connect()
+  t.ok(await within(accepted, 20000), 'accepted from the install')
+  t.is(rejects, 0, 'never rejected')
+})
+
+test('dropped: does not go on while the install is offline, and reads each entry when it is back', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const install = await createInstall(t, net)
+  await install.join()
+  await readFirstSample(t, net, store, install)
+
+  // While the collector is down. Its store gets the length of the log, and
+  // no entry.
+  for (const n of [2, 3]) await install.sample({ ...sample({}, requests(10 * n, 1)), n })
+  await getLength(t, store, install)
+
+  const second = await startCollector(t, net, { store, recheck: 100 })
+  const seen = []
+  second.on('sample', (key, value) => seen.push(value.n))
+  await new Promise((resolve) => setTimeout(resolve, 1500)) // the install is offline
+  t.is((await second.install(install.key)).latest.index, 1, 'it waits for entry 2')
+  t.alike(await downloaded(second, install.key), [0, 1])
+
+  await install.connect()
+  t.ok(await waitUntil(() => seen.length >= 2), 'it reads the entries when the install is back')
+  await second.summarize()
+
+  t.alike(seen, [2, 3])
+  t.alike((await total(second)).dht.game.requests, { responses: 30, timeouts: 1 }, 'all counted')
+})
+
+test('dropped: does not go on while a peer that has the entry answers late', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const install = await createInstall(t, net)
+  await install.join()
+  await readFirstSample(t, net, store, install)
+
+  // While the collector is down. A peer gets entries 0, 2 and 3, and not
+  // entry 1, so it says that it has 2 and 3 only when the collector asks.
+  for (const n of [2, 3]) await install.sample({ ...sample({}, requests(10 * n, 1)), n })
+  const slow = new Corestore(await tmp(t))
+  t.teardown(() => slow.close())
+  const copy = slow.get({ key: install.key })
+  await copy.ready()
+  const stream = copy.replicate(true)
+  stream.pipe(install.core.replicate(false)).pipe(stream)
+  t.ok(await within(Promise.all([0, 2, 3].map((i) => copy.get(i)))), 'the peer gets the entries')
+  stream.destroy()
+  await install.close() // the install is offline from now on
+
+  const second = await startCollector(t, net, { store, recheck: 100 })
+  const seen = []
+  second.on('sample', (key, value) => seen.push(value.n))
+
+  // Each message of the peer comes one second late
+  const a = store.replicate(true)
+  const b = slow.replicate(false)
+  a.on('data', (data) => b.write(data))
+  b.on('data', (data) => setTimeout(() => a.write(data), 1000))
+  t.teardown(() => {
+    a.destroy()
+    b.destroy()
+  })
+
+  t.ok(await waitUntil(() => seen.length >= 2), 'it reads the entries from the peer')
+  await second.summarize()
+
+  t.alike(seen, [2, 3], 'no entry skipped')
+  t.is((await second.install(install.key)).latest.index, 3)
+})
+
 test('direct: reads the samples of an install that connects to it, with no blind peer', async (t) => {
   const net = await createNetwork(t, { direct: true })
   const collector = await startCollector(t, net)
@@ -3537,6 +3711,33 @@ async function total(collector, time = TIME) {
   return node === null ? null : Shared.value(node.value)
 }
 
+// A collector accepts the install and reads its first sample, with 10
+// responses and 1 timeout. Then it stops, so that its next start is after a
+// short time away.
+async function readFirstSample(t, net, store, install) {
+  const collector = await startCollector(t, net, { store })
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
+  if (net.fields.blindPeers.length === 0) await install.connect()
+  t.ok(await within(accepted, 20000), 'accepted')
+  const read = waitFor(collector, 'sample', (key, value) => value.n === 1)
+  await install.sample({ ...sample({}, requests(10, 1)), n: 1 })
+  t.ok(await within(read, 20000), 'the first sample is read')
+  await collector.summarize()
+  await collector.close()
+  await collector.swarm.destroy() // the next start has a new swarm, with a new key
+}
+
+// The store gets the length of the log from the install, and no entry
+async function getLength(t, store, install) {
+  const core = store.get({ key: install.key })
+  await core.ready()
+  const stream = core.replicate(true)
+  stream.pipe(install.core.replicate(false)).pipe(stream)
+  t.ok(await within(core.update({ wait: true })), 'the store gets the length')
+  stream.destroy()
+  await core.close()
+}
+
 // The entries of a log that a collector has
 async function downloaded(collector, key) {
   const core = collector.logs.get(b4a.toString(key, 'hex'))
@@ -3845,6 +4046,23 @@ async function createNetwork(t, { sealed = true, direct = false } = {}) {
     return dropped
   }
 
+  // Runs the cleanup of the blind peer as above its disk limit: it clears all
+  // entries of the logs, entry 0 included, and then takes new entries again.
+  // True once the log has no entry.
+  async function clear(key) {
+    await blindPeer.flush()
+    const { maxBytes } = blindPeer
+    blindPeer.maxBytes = 0
+    await blindPeer.flush()
+    blindPeer.maxBytes = maxBytes
+
+    const core = blindPeer.store.get({ key })
+    await core.ready()
+    const ok = await waitUntil(async () => !(await core.has(0)))
+    await core.close()
+    return ok
+  }
+
   // After stop(): the same storage, so the same key and the same logs
   async function start() {
     blindPeer = new BlindPeer(dir, { bootstrap: testnet.bootstrap })
@@ -3860,6 +4078,7 @@ async function createNetwork(t, { sealed = true, direct = false } = {}) {
     held,
     added,
     drop,
+    clear,
     stop: () => blindPeer.close(),
     start
   }
@@ -3874,6 +4093,7 @@ async function startCollector(
     interval,
     maxOutage,
     retention,
+    recheck,
     collectorSecretKey = net.collectorKeyPair.secretKey
   } = {}
 ) {
@@ -3893,7 +4113,8 @@ async function startCollector(
     readToken: net.readToken,
     interval,
     maxOutage,
-    retention
+    retention,
+    recheck
   })
 
   t.teardown(
