@@ -25,6 +25,9 @@ This package is in early development. It announces itself on a DHT topic of the 
   - [Install Dependencies](#install-dependencies)
   - [Create an upgrade link](#create-an-upgrade-link)
   - [Start](#start)
+  - [Release](#release)
+    - [Prerelease](#prerelease)
+    - [Stable release](#stable-release)
 - [Architecture](#architecture)
   - [Updates](#updates)
   - [Workers](#workers)
@@ -259,6 +262,36 @@ Enable updates for local flow testing:
 ```sh
 npm start -- --updates
 ```
+
+### Release
+
+A tag that starts with `v` starts `.github/workflows/publish.yml`. The workflow publishes the package to npm and creates the GitHub release with the tarball attached. npm trusts the workflow, so the repository holds no npm token.
+
+Set up once:
+
+1. On npmjs.com, open `pear-metrics-collector`, Settings, Trusted Publisher. Enter the repository `probe-lab/pear-metrics-collector`, the workflow `publish.yml` and the environment `npm`.
+2. Create the environment `npm` in the repository settings on GitHub.
+
+#### Prerelease
+
+While the version has an `-alpha` suffix, the workflow publishes under the `alpha` dist-tag. `latest` does not move.
+
+1. Commit all changes. `npm version` stops when the working tree has changes.
+2. Run `npm version prerelease`. It changes `0.1.0-alpha.1` to `0.1.0-alpha.2`, commits, and creates the tag `v0.1.0-alpha.2`.
+3. Run `git push && git push --tags`.
+4. Check the run in the Actions tab.
+
+The tag is `v` and the version in `package.json`. npm refuses to publish a version twice. If a run fails, run the job again. Do not move the tag.
+
+#### Stable release
+
+After the last prerelease:
+
+1. Remove `tag: alpha` from `.github/workflows/publish.yml` and commit. The workflow then publishes under `latest`.
+2. Run `npm version 0.1.0`, or the version that follows the last prerelease.
+3. Run `git push && git push --tags`.
+
+Later releases use `npm version patch`, `minor` or `major`. To start a new prerelease line, put `tag: alpha` back first, then run `npm version preminor --preid=alpha`. This keeps `latest` on the last stable version.
 
 ## Architecture
 
