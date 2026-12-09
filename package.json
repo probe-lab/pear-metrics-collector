@@ -1,6 +1,6 @@
 {
   "name": "pear-metrics-collector",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-alpha.1",
   "description": "Collects opt-in metrics from Pear app installs",
   "private": false,
   "bin": "bin.mjs",
