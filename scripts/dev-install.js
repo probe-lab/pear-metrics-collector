@@ -44,7 +44,7 @@ async function main() {
   const append = (value) => log.append(entry.seal(value, log.key, collectorPublicKey))
   const proof = entry.createProof(crypto.keyPair(appSecret), referrer, log.key)
   await append({ type: 'join', proof })
-  await blind.addCore(log, { target: referrer, referrer })
+  blind.addCoreBackground(log, { target: referrer, referrer }) // as pear-metrics does it
 
   console.log(`Install log: ${IdEnc.encode(log.key)}`)
 

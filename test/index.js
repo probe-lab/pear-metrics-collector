@@ -561,6 +561,82 @@ test('direct: after close, a peer that is still connected gets no core of the sh
   t.absent(connection.destroyed, 'no error: the connection is still open')
 })
 
+test('blind peer offline: opens and is on the topic, new and after a restart', async (t) => {
+  for (const restart of [false, true]) {
+    const name = restart ? 'restart' : 'new'
+    const net = await createNetwork(t)
+    const store = new Corestore(await tmp(t))
+    t.teardown(() => store.close())
+
+    // A saved install and a view of the shared database
+    if (restart) {
+      const first = await startTotals(t, 1, { net, store })
+      await first.send(0, sample({ game: true }))
+      await first.collector.summarize()
+      await first.collector.close()
+    }
+    await net.stop()
+
+    const collector = await startCollector(t, net, { store, ready: false })
+    t.ok(await within(collector.ready().then(() => true)), `${name}: it opens`)
+    await collector.swarm.flush()
+
+    const dht = new DHT({ bootstrap: net.bootstrap })
+    t.teardown(() => dht.destroy())
+    const found = []
+    for await (const { peers } of dht.lookup(topic(net.fields.referrer))) found.push(...peers)
+    const { publicKey } = collector.swarm.keyPair
+    t.ok(
+      found.some((peer) => b4a.equals(peer.publicKey, publicKey)),
+      `${name}: on the topic`
+    )
+  }
+})
+
+test('blind peer offline: reads the samples of an install that connects to it', async (t) => {
+  const net = await createNetwork(t)
+  await net.stop()
+  const collector = await startCollector(t, net, { ready: false })
+  t.ok(await within(collector.ready().then(() => true)), 'it opens')
+  await collector.swarm.flush()
+  const install = await createInstall(t, net)
+
+  const accepted = waitFor(collector, 'accept', (key) => b4a.equals(key, install.key))
+  const first = waitFor(collector, 'sample', (key, value) => value.n === 1)
+  await install.join()
+  await install.sample({ n: 1 })
+  t.is(await install.connect(), 1, 'connected to the collector')
+  t.ok(await within(accepted), 'accepted')
+  t.ok(await within(first), 'the sample is read')
+})
+
+test('blind peer offline: gets a log from the blind peer when it starts again', async (t) => {
+  const net = await createNetwork(t)
+  const install = await createInstall(t, net)
+  await install.join()
+  await install.sample({ n: 1 })
+  await install.send()
+  t.ok(await net.held(install.key, 2), 'the blind peer holds the log')
+  await install.close() // only the blind peer has the log
+  await net.stop()
+
+  const collector = await startCollector(t, net, { ready: false })
+  const sample = waitFor(collector, 'sample', (key) => b4a.equals(key, install.key))
+  t.ok(await within(collector.ready().then(() => true)), 'it opens')
+
+  await net.start()
+  const [, value] = await sample
+  t.is(value.n, 1, 'the sample from the blind peer')
+})
+
+test('blind peer offline: the collector closes', async (t) => {
+  const net = await createNetwork(t)
+  await net.stop()
+  const collector = await startCollector(t, net, { ready: false })
+  t.ok(await within(collector.ready().then(() => true)), 'it opens')
+  t.ok(await within(collector.close().then(() => true)), 'it closes')
+})
+
 test('two collectors at one blind peer get all samples', async (t) => {
   const net = await createNetwork(t)
   const early = await createInstall(t, net)
@@ -3088,7 +3164,8 @@ async function createPeer(t, net, keys) {
 // collector
 async function createNetwork(t, { sealed = true, direct = false } = {}) {
   const testnet = await createTestnet(3)
-  const blindPeer = new BlindPeer(await tmp(t), { bootstrap: testnet.bootstrap })
+  const dir = await tmp(t)
+  let blindPeer = new BlindPeer(dir, { bootstrap: testnet.bootstrap })
   await blindPeer.listen()
 
   const collectorKeyPair = crypto.encryptionKeyPair()
@@ -3132,6 +3209,12 @@ async function createNetwork(t, { sealed = true, direct = false } = {}) {
     return dropped
   }
 
+  // After stop(): the same storage, so the same key and the same logs
+  async function start() {
+    blindPeer = new BlindPeer(dir, { bootstrap: testnet.bootstrap })
+    await blindPeer.listen()
+  }
+
   return {
     bootstrap: testnet.bootstrap,
     fields,
@@ -3141,7 +3224,8 @@ async function createNetwork(t, { sealed = true, direct = false } = {}) {
     held,
     added,
     drop,
-    stop: () => blindPeer.close()
+    stop: () => blindPeer.close(),
+    start
   }
 }
 
