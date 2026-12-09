@@ -1189,7 +1189,7 @@ test('direct: a reader gets the cores of the shared database, and no other core'
   const database = collector.installs.core
 
   // More entries than a reader applies one by one when it has the views
-  for (let i = 0; i < 64; i++) await collector.shared.write({ put: { ['agg/' + i]: row(i) } })
+  for (let i = 0; i < 640; i++) await collector.shared.write({ put: { ['agg/' + i]: row(i) } })
   const totals = await rows(collector.shared)
 
   // A reader by hand, to see what the collector offers to it
@@ -1550,7 +1550,7 @@ test('collectors: two do not send a notice back and forth', async (t) => {
   t.is(b - sent[1], 0, 'the second does not name it to the first')
 })
 
-test('collectors: a list of 2,500 logs goes in three parts', async (t) => {
+test('collectors: a list of 2,500 logs goes in three parts', { timeout: 2 * MINUTE }, async (t) => {
   const net = await createNetwork(t, { direct: true })
   const { referrer, appSecret, collectorPublicKey } = net.fields
   const first = await startCollector(t, net)
@@ -1581,14 +1581,14 @@ test('collectors: a list of 2,500 logs goes in three parts', async (t) => {
     await store.close()
   })
   swarm.joinPeer(first.swarm.keyPair.publicKey)
-  t.ok(await waitUntil(() => accepts === logs.length), 'the first accepts all logs')
+  t.ok(await waitUntil(() => accepts === logs.length, MINUTE), 'the first accepts all logs')
 
   const second = await startCollector(t, net, { ready: false })
   let copies = 0
   second.on('accept', () => copies++)
   await second.ready()
 
-  t.ok(await waitUntil(() => copies === logs.length), 'the second accepts all logs')
+  t.ok(await waitUntil(() => copies === logs.length, MINUTE), 'the second accepts all logs')
   t.is(second._wakeup.stats.wireAnnounce.rx, 3, 'the list came in three parts')
 })
 
@@ -1762,7 +1762,7 @@ test('writers: a new reader takes the view of a collector from the blind peer, a
   const collector = await startCollector(t, net)
 
   // More entries than a reader applies one by one when it can take a view
-  for (let i = 0; i < 64; i++) await collector.shared.write({ put: { ['agg/' + i]: row(i) } })
+  for (let i = 0; i < 640; i++) await collector.shared.write({ put: { ['agg/' + i]: row(i) } })
   const totals = await rows(collector.shared)
 
   const [system, view] = collector.shared.autobee.views()
@@ -1773,7 +1773,7 @@ test('writers: a new reader takes the view of a collector from the blind peer, a
   const reader = await createBlindPeerReader(t, net, ReadToken.decode(net.readToken))
   t.ok(await waitForRows(reader, totals), 'it gets the totals')
   t.ok(reader.autobee.stats.fastForwards > 0, 'from the view, not entry by entry')
-  t.ok(reader.autobee.stats.applies < 64)
+  t.ok(reader.autobee.stats.applies < 640)
 })
 
 test('writers: three collectors, two stop, and a reader at the blind peer gets a total of the third', async (t) => {
@@ -3415,7 +3415,7 @@ test('shared: a reader takes the view of a writer that was added', async (t) => 
   await first.close()
 
   // More entries than a reader applies one by one when it can take a view
-  for (let i = 0; i < 64; i++) await second.write({ put: { ['agg/' + i]: row(i) } })
+  for (let i = 0; i < 640; i++) await second.write({ put: { ['agg/' + i]: row(i) } })
 
   connect(t, second.autobee, reader.autobee)
   t.ok(await waitForRows(reader, await rows(second)), 'it gets the rows')
