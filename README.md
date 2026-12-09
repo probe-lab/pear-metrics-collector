@@ -15,6 +15,7 @@ This package is in early development. It announces itself on a DHT topic of the 
 
 - [Usage](#usage)
   - [Old samples](#old-samples)
+  - [Retention](#retention)
   - [Several collectors](#several-collectors)
   - [Try it locally](#try-it-locally)
 - [Related Repositories](#related-repositories)
@@ -166,7 +167,17 @@ Once a minute, at the count, the collector saves the time in the row `counted`. 
 | One hour or less                     | It reads and counts each entry that it missed                            |
 | More than one hour, or no saved time | It downloads the newest entry as the start value, and no entry before it |
 
-`--max-outage <minutes>` sets this limit. With `--max-outage 0`, the collector reads the entries that it missed after an outage of any length. With a limit above 0, the 5 minutes of a longer outage have no totals from this collector. A collector that was online at that time has them.
+`--max-outage <minutes>` sets this limit. With `--max-outage 0`, the collector reads the entries that it missed after an outage up to the retention (see [Retention](#retention)). With a limit above 0, the 5 minutes of a longer outage have no totals from this collector. A collector that was online at that time has them.
+
+### Retention
+
+The collector and the install keep each entry of an install log for 7 days, and then drop it from their disk. The totals in the shared database stay. The collector drops only entries that it read, and it keeps the first entry and the newest entry that it read. A collector that gets the log later reads these two. The install keeps its first and its newest entry.
+
+A log holds no time for each entry. So once a day, at the count, the collector saves the time and the entry that it read last in the local data of the log, and it drops the entries before the entry of a time that is more than 7 days ago. An entry goes when it is 7 to 8 days old.
+
+`--retention <days>` sets the time. The install has its own setting, with the same default (see [pear-metrics](https://github.com/probe-lab/pear-metrics)). After an outage of more than the retention, the collector does not read the entries that it missed, also with `--max-outage 0`, because the install can have dropped them.
+
+The disk space comes back when the storage compacts its files, which can take some days. A blind peer does not drop old entries. When it holds more than its limit (100 GB by default), it removes all entries of the logs that changed least recently, and keeps the entries that come after.
 
 ### Several collectors
 

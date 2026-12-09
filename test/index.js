@@ -27,6 +27,7 @@ const types = require('../lib/types')
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
 // One time for all samples, so they share a total. Its 5 minutes are over, so
 // the next count step writes the total.
 const TIME = Date.now() - 10 * MINUTE
@@ -565,7 +566,7 @@ test('away: after 10 minutes, reads and counts each entry that it missed', async
   })
 })
 
-test('away: the limit can be set, and with 0 the missed entries are read after any time', async (t) => {
+test('away: the limit can be set, and with 0 the missed entries are read after 2 hours', async (t) => {
   for (const maxOutage of [0, 3 * HOUR]) {
     const store = new Corestore(await tmp(t))
     t.teardown(() => store.close())
@@ -586,6 +587,177 @@ test('away: the limit can be set, and with 0 the missed entries are read after a
     t.ok(await waitUntil(() => seen.length >= 2), `limit ${maxOutage}: it reads the entries`)
     t.alike(seen, [2, 3])
   }
+})
+
+test('away: with 0, the missed entries are not read after more than the retention', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const first = await startTotals(t, 1, { store })
+  const [install] = first.installs
+  await first.send(0, sample({}, requests(10, 1)))
+  await first.collector.summarize(Date.now() - 2 * HOUR) // the last count step
+  await first.collector.close()
+
+  // While the collector is down. The install can have dropped them.
+  for (const n of [2, 3]) await install.sample({ ...sample({}, requests(10 * n, 1)), n })
+  t.ok(await first.net.held(install.key, 4), 'the blind peer holds the new samples')
+
+  const options = { store, maxOutage: 0, retention: HOUR, ready: false }
+  const second = await startCollector(t, first.net, options)
+  const seen = []
+  second.on('sample', (key, value) => seen.push(value.n))
+  await second.ready()
+  const latest = async () => (await second.install(install.key)).latest
+  t.ok(await waitUntil(async () => (await latest()).index === 3), 'the newest entry is saved')
+
+  t.alike(await downloaded(second, install.key), [0, 1, 3], 'no missed entry is downloaded')
+  t.alike(seen, [], 'no missed entry is read')
+})
+
+test('retention: 7 days by default, and a setting', async (t) => {
+  const net = await createNetwork(t)
+  t.is((await startCollector(t, net)).retention, 7 * DAY)
+  t.is((await startCollector(t, net, { retention: DAY })).retention, DAY)
+})
+
+test('retention: drops the entries that are older, but not the join entry and not the newest one that it read', async (t) => {
+  const { collector, installs, send } = await startTotals(t, 1)
+  const [install] = installs
+  for (const n of [1, 2, 3]) await send(0, sample({}, requests(10 * n, 1)))
+  const now = Date.now()
+  await collector.summarize(now)
+  await send(0, sample({}, requests(40, 1)))
+
+  await collector.summarize(now + 6 * DAY)
+  t.alike(await downloaded(collector, install.key), [0, 1, 2, 3, 4], 'no entry before 7 days')
+
+  await collector.summarize(now + 7 * DAY)
+  t.alike(await downloaded(collector, install.key), [0, 3, 4], 'the old entries are dropped')
+
+  await send(0, sample({}, requests(50, 1)))
+  t.is((await collector.install(install.key)).latest.index, 5, 'it goes on with the next entry')
+})
+
+test('retention: the time can be set', async (t) => {
+  const { collector, installs, send } = await startTotals(t, 1, { retention: DAY })
+  const [install] = installs
+  for (const n of [1, 2, 3]) await send(0, sample({}, requests(10 * n, 1)))
+  const now = Date.now()
+  await collector.summarize(now)
+
+  await collector.summarize(now + DAY - MINUTE)
+  t.alike(await downloaded(collector, install.key), [0, 1, 2, 3], 'no entry before one day')
+
+  await collector.summarize(now + DAY)
+  t.alike(await downloaded(collector, install.key), [0, 3])
+})
+
+test('retention: after a drop and a restart, goes on after the saved entry', async (t) => {
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const first = await startTotals(t, 1, { store })
+  const [install] = first.installs
+  for (const n of [1, 2, 3]) await first.send(0, sample({}, requests(10 * n, 1)))
+  const now = Date.now()
+  await first.collector.summarize(now - 8 * DAY)
+  await first.collector.summarize(now - 10 * MINUTE) // drops, and is the last count step
+  t.alike(await downloaded(first.collector, install.key), [0, 3], 'the old entries are dropped')
+  await first.collector.close()
+
+  // While the collector is down
+  for (const n of [4, 5]) await install.sample({ ...sample({}, requests(10 * n, 1)), n })
+  t.ok(await first.net.held(install.key, 6), 'the blind peer holds the new samples')
+
+  const second = await startCollector(t, first.net, { store, ready: false })
+  const seen = []
+  second.on('sample', (key, value) => seen.push(value.n))
+  await second.ready()
+  t.ok(await waitUntil(() => seen.length >= 2), 'it reads the entries that it missed')
+  await second.summarize()
+
+  t.alike(seen, [4, 5])
+  t.alike(await downloaded(second, install.key), [0, 3, 4, 5], 'no dropped entry is downloaded')
+  t.alike(
+    (await total(second)).dht.game.requests,
+    { responses: 50, timeouts: 1 },
+    'counted on from the saved entry'
+  )
+})
+
+test('retention: keeps an entry that it did not read, also when it is old', async (t) => {
+  const net = await createNetwork(t)
+  const store = new Corestore(await tmp(t))
+  t.teardown(() => store.close())
+  const install = await createInstall(t, net)
+  await install.join()
+  await install.send()
+
+  const first = await startCollector(t, net, { store, ready: false })
+  const accepted = waitFor(first, 'accept', (key) => b4a.equals(key, install.key))
+  await first.ready()
+  await accepted
+  const read = waitFor(first, 'sample', (key, value) => value.n === 1)
+  await install.sample({ ...sample({}, requests(10, 1)), n: 1 })
+  await read
+  await first.summarize()
+  await first.close()
+
+  // While the collector is down: the store gets the length of the log and
+  // entry 3, not entry 2. Then no peer has entry 2.
+  for (const n of [2, 3]) await install.sample({ ...sample({}, requests(10 * n, 1)), n })
+  const core = store.get({ key: install.key })
+  await core.ready()
+  const stream = core.replicate(true)
+  stream.pipe(install.core.replicate(false)).pipe(stream)
+  t.ok(await within(core.update({ wait: true })), 'the store gets the length')
+  t.ok(await within(core.get(3)), 'and entry 3')
+  stream.destroy()
+  await core.close()
+  await install.close()
+  await net.stop()
+
+  const second = await startCollector(t, net, { store })
+  t.alike(await downloaded(second, install.key), [0, 1, 3], 'it waits for entry 2')
+  const now = Date.now()
+  await second.summarize(now + DAY)
+  await second.summarize(now + 9 * DAY)
+
+  const kept = await downloaded(second, install.key)
+  t.ok(kept.includes(1), 'the newest entry that it read stays')
+  t.ok(kept.includes(3), 'the entry that it did not read stays')
+})
+
+test('retention: a new collector takes the newest entry of a pear-metrics install that dropped its old entries', async (t) => {
+  const net = await createNetwork(t, { direct: true })
+  const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
+  const metrics = new PearMetrics({
+    swarms: { game: swarm },
+    version: '1.0.0',
+    storage: (await tmp(t)) + '/pear-metrics',
+    token: net.token,
+    interval: 50,
+    lookupInterval: 500,
+    retention: 1000
+  })
+  t.teardown(async () => {
+    await metrics.close()
+    await swarm.destroy()
+  })
+  await metrics.enable()
+  await new Promise((resolve) => setTimeout(resolve, 2500)) // no collector yet
+
+  const collector = await startCollector(t, net, { ready: false })
+  const seen = []
+  collector.on('sample', (key, value) => {
+    if (b4a.equals(key, metrics.key)) seen.push(value)
+  })
+  await collector.ready()
+
+  const latest = async () => (await collector.install(metrics.key))?.latest
+  t.ok(await waitUntil(async () => (await latest()) !== undefined, 30000), 'accepted')
+  t.ok(await waitUntil(async () => Boolean(await latest())), 'the newest entry is saved')
+  t.absent((await downloaded(collector, metrics.key)).includes(1), 'no old entry')
+  t.ok(await waitUntil(() => seen.length >= 1), 'it counts the next one')
 })
 
 test('direct: reads the samples of an install that connects to it, with no blind peer', async (t) => {
@@ -3701,6 +3873,7 @@ async function startCollector(
     ready = true,
     interval,
     maxOutage,
+    retention,
     collectorSecretKey = net.collectorKeyPair.secretKey
   } = {}
 ) {
@@ -3719,7 +3892,8 @@ async function startCollector(
     collectorSecretKey,
     readToken: net.readToken,
     interval,
-    maxOutage
+    maxOutage,
+    retention
   })
 
   t.teardown(

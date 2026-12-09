@@ -26,7 +26,8 @@ const cmd = command(
   flag('--tokens', 'print the tokens again'),
   flag('--blind-peer <key>', 'blind peer key for --init, can be given more than once').multiple(),
   flag('--bootstrap <nodes>', 'DHT bootstrap nodes as host:port,host:port (for a test network)'),
-  flag('--max-outage <minutes>', 'missed samples are read after an outage up to this (default 60)')
+  flag('--max-outage <minutes>', 'missed samples are read after an outage up to this (default 60)'),
+  flag('--retention <days>', 'entries of install logs are kept for this time (default 7)')
 )
 
 cmd.parse(Bare.argv.slice(isDev ? 2 : 1))
@@ -71,7 +72,8 @@ const app = new App({
   upgrade: pkg.upgrade,
   name: isWindows ? appName + '.exe' : appName,
   bootstrap: cmd.flags.bootstrap || null,
-  maxOutage: cmd.flags.maxOutage || null
+  maxOutage: cmd.flags.maxOutage || null,
+  retention: cmd.flags.retention || null
 })
 
 // Commands can be typed in a terminal, but not when the collector runs as a service
