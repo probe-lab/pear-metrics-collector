@@ -40,12 +40,12 @@ async function main() {
   console.log('\nIn a second terminal, create the keys, then start the collector:\n')
   console.log(`  npm start -- --storage /tmp/collector --init${init}`)
   console.log(`  npm start -- --storage /tmp/collector${network}`)
-  console.log('\nIn a third terminal, start an install with the app token from --init:\n')
+  console.log('\nIn a third terminal, start an install with the metrics token from --init:\n')
   console.log(
-    `  npm run dev:install -- <app token>${testnet ? ' ' + bootstrap : ''}${blindPeer ? '' : ' --direct'}`
+    `  npm run dev:install -- <metrics token>${testnet ? ' ' + bootstrap : ''}${blindPeer ? '' : ' --direct'}`
   )
   if (testnet) return
 
-  console.log('\nOr put the app token in metrics.token in the package.json of snake, then:\n')
+  console.log('\nOr put the metrics token in metrics.token in the package.json of snake, then:\n')
   console.log('  npm install --install-links && npm start')
 }

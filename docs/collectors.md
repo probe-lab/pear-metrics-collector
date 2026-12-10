@@ -6,13 +6,13 @@ This document explains the keys of an app and how collectors share the install l
 
 `--init` saves three fields in `collector.json`:
 
-| Field                | What it holds                                                                                          |
-| -------------------- | ------------------------------------------------------------------------------------------------------ |
-| `token`              | The app token: the referrer key, the blind peers and, in the sealed scenario, the collector public key |
-| `collectorSecretKey` | The secret half of the collector key pair, as hex                                                      |
-| `readToken`          | The read token: the key of the shared database, the key that decrypts it and the blind peers           |
+| Field                | What it holds                                                                                              |
+| -------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `token`              | The metrics token: the referrer key, the blind peers and, in the sealed scenario, the collector public key |
+| `collectorSecretKey` | The secret half of the collector key pair, as hex                                                          |
+| `readToken`          | The read token: the key of the shared database, the key that decrypts it and the blind peers               |
 
-The app token is in each copy of the app. The DHT topic of the app is made from its referrer key. The blind peers keep the install logs under the same key.
+The metrics token is in each copy of the app. The DHT topic of the app is made from its referrer key. The blind peers keep the install logs under the same key.
 
 The collector secret key unseals the samples in the sealed scenario. It also lets a collector into the session of the writers, in the two scenarios. In the sealed scenario, it also lets a collector into the session of the collectors.
 
@@ -20,12 +20,12 @@ An app has one read token. A holder of the read token can read the totals, but c
 
 ## Topics and sessions
 
-| Where                                | Made from                                                         | Who is there                                          | What goes there                                              |
-| ------------------------------------ | ----------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------ |
-| The DHT topic of the app             | The app token                                                     | Collectors announce. Installs and collectors look up. | Install logs                                                 |
-| The DHT topic of the shared database | The key of the shared database                                    | Collectors announce. Readers look up.                 | The data of the shared database                              |
-| The session of the collectors        | The collector secret key, or the app token in the public scenario | Collectors                                            | The names of the logs that a collector accepted              |
-| The session of the writers           | The collector secret key                                          | Collectors                                            | Requests to be a writer, and the data of the shared database |
+| Where                                | Made from                                                             | Who is there                                          | What goes there                                              |
+| ------------------------------------ | --------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------ |
+| The DHT topic of the app             | The metrics token                                                     | Collectors announce. Installs and collectors look up. | Install logs                                                 |
+| The DHT topic of the shared database | The key of the shared database                                        | Collectors announce. Readers look up.                 | The data of the shared database                              |
+| The session of the collectors        | The collector secret key, or the metrics token in the public scenario | Collectors                                            | The names of the logs that a collector accepted              |
+| The session of the writers           | The collector secret key                                              | Collectors                                            | Requests to be a writer, and the data of the shared database |
 
 Only collectors announce on the two topics. A peer that connects gets only the data that it asks for. The collector does not replicate its full store with a peer.
 
@@ -35,7 +35,7 @@ An install connects to three collectors at most. Thus a collector does not get e
 
 A collector that gets a new log this way copies its first entry and its newest entry, and then each new entry. A collector that starts later also gets the installs that stopped before it started, if one other collector is online. It does not count their old samples (see [Old samples](install-logs.md#old-samples)).
 
-In the sealed scenario, a collector gives its list of logs only to collectors with the same collector secret key. In the public scenario, each holder of the app token can get the list.
+In the sealed scenario, a collector gives its list of logs only to collectors with the same collector secret key. In the public scenario, each holder of the metrics token can get the list.
 
 ## Writers
 

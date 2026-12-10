@@ -22,7 +22,7 @@ const cmd = command(
   flag('--storage <dir>', 'custom storage directory'),
   flag('--no-updates', 'disable OTA updates for this run'),
   flag('--init', 'create the keys for a new app and print its tokens'),
-  flag('--public', 'with --init: everyone with the app token can read the samples'),
+  flag('--public', 'with --init: everyone with the metrics token can read the samples'),
   flag('--tokens', 'print the tokens again'),
   flag('--blind-peer <key>', 'blind peer key for --init, can be given more than once').multiple(),
   flag('--bootstrap <nodes>', 'DHT bootstrap nodes as host:port,host:port (for a test network)'),
@@ -52,7 +52,7 @@ try {
   if (cmd.flags.init || cmd.flags.tokens) {
     const scenario = Token.decode(token).collectorPublicKey === null ? 'public' : 'sealed'
     console.log(`\nScenario: ${scenario}`)
-    console.log(`\nApp token, goes into the app:\n\n${token}`)
+    console.log(`\nMetrics token, goes into the app:\n\n${token}`)
     console.log(`\nRead token, for dashboards:\n\n${readToken}`)
     Bare.exit()
   }

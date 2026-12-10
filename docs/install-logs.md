@@ -10,7 +10,7 @@ Each install writes its samples to one log, the install log. This document expla
 | A blind peer      | The blind peer names the logs that it holds for the app: 32 when the collector connects, then each log that gets a new entry. |
 | Another collector | The collector names the logs that it accepted (see [Several collectors](collectors.md#several-collectors)).                   |
 
-The collector also puts each log that it reads on the blind peers of the app token.
+The collector also puts each log that it reads on the blind peers of the metrics token.
 
 After a restart, the collector opens again each log that is in its local database. It does not wait for a peer to name the log.
 

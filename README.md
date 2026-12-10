@@ -8,14 +8,14 @@ This package is in early development.
 
 The package exports one class, `Collector`, with two modes:
 
-| Mode              | Who uses it                                  | Needs                                                      | What it does                                                                      |
-| ----------------- | -------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Collect (default) | The terminal app, and each collector process | The app token, the collector secret key and the read token | Finds the installs, reads their samples and writes the totals                     |
-| Read-only         | Dashboards                                   | The read token                                             | Reads the totals from the blind peers and from the collectors. It writes nothing. |
+| Mode              | Who uses it                                  | Needs                                                          | What it does                                                                      |
+| ----------------- | -------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Collect (default) | The terminal app, and each collector process | The metrics token, the collector secret key and the read token | Finds the installs, reads their samples and writes the totals                     |
+| Read-only         | Dashboards                                   | The read token                                                 | Reads the totals from the blind peers and from the collectors. It writes nothing. |
 
 The terminal app always runs in the collect mode. A dashboard uses the read-only mode through the module (see [Use it as a module](#use-it-as-a-module)).
 
-The app token also sets one of two scenarios. In the sealed scenario, which is the default, only the collectors can read the samples. In the public scenario, each holder of the app token can read them (see [Choose a scenario](#choose-a-scenario)).
+The metrics token also sets one of two scenarios. In the sealed scenario, which is the default, only the collectors can read the samples. In the public scenario, each holder of the metrics token can read them (see [Choose a scenario](#choose-a-scenario)).
 
 It is built on the [hello-pear-bare] template:
 
@@ -74,7 +74,7 @@ graph LR
     B -->|totals| D
 ```
 
-Each install writes its samples to a log, the install log, and gives the log to the collectors of the app. The collector announces itself on a DHT topic that is made from the app token, so installs can connect to it. If the app token has blind peers, the installs also put their logs on the blind peers. The collector then reads from the blind peers the samples that it missed while it was offline.
+Each install writes its samples to a log, the install log, and gives the log to the collectors of the app. The collector announces itself on a DHT topic that is made from the metrics token, so installs can connect to it. If the metrics token has blind peers, the installs also put their logs on the blind peers. The collector then reads from the blind peers the samples that it missed while it was offline.
 
 The collector checks that each log starts with a join entry, and reads each new sample. It keeps the rows about each install in a local database that stays on its machine. One time each minute, it counts the totals and writes them to the shared database.
 
@@ -92,10 +92,10 @@ Create the keys for a new app one time. This makes the shared database, saves th
 npm start -- --storage ./collector --init --blind-peer <blind peer key>
 ```
 
-| Token      | Goes to    | Gives                                                             |
-| ---------- | ---------- | ----------------------------------------------------------------- |
-| App token  | The app    | What an install needs to send its samples                         |
-| Read token | Dashboards | Read access to the totals. You cannot take it back from a holder. |
+| Token         | Goes to    | Gives                                                             |
+| ------------- | ---------- | ----------------------------------------------------------------- |
+| Metrics token | The app    | What an install needs to send its samples                         |
+| Read token    | Dashboards | Read access to the totals. You cannot take it back from a holder. |
 
 You can give `--blind-peer` more than one time. You can also leave it out:
 
@@ -115,7 +115,7 @@ npm start -- --storage ./collector --tokens
 
 ### Choose a scenario
 
-The app token sets one of two scenarios. Without `--public`, the scenario is sealed. To make a public app token, add `--public` to `--init`:
+The metrics token sets one of two scenarios. Without `--public`, the scenario is sealed. To make a public metrics token, add `--public` to `--init`:
 
 ```sh
 npm start -- --storage ./collector --init --public --blind-peer <blind peer key>
@@ -124,15 +124,15 @@ npm start -- --storage ./collector --init --public --blind-peer <blind peer key>
 |                                            | Sealed (default)                    | Public                              |
 | ------------------------------------------ | ----------------------------------- | ----------------------------------- |
 | Samples in an install log                  | Sealed to the collector key         | Plain                               |
-| Who can read the samples                   | The collectors                      | Each holder of the app token        |
-| Who gets the list of logs from a collector | Collectors with the same secret key | Each holder of the app token        |
+| Who can read the samples                   | The collectors                      | Each holder of the metrics token    |
+| Who gets the list of logs from a collector | Collectors with the same secret key | Each holder of the metrics token    |
 | Who writes the totals                      | Collectors with the same secret key | Collectors with the same secret key |
 
 `--init` and `--tokens` print the scenario. The shared database is encrypted in the two scenarios.
 
-Each copy of the app has the app token. To change the scenario, you must make new keys and release a new version of the app. The collector refuses a second `--init` in the same storage directory.
+Each copy of the app has the metrics token. To change the scenario, you must make new keys and release a new version of the app. The collector refuses a second `--init` in the same storage directory.
 
-In the public scenario, the app must tell its users that each holder of the app token can read their samples. Such a holder can also count totals from them.
+In the public scenario, the app must tell its users that each holder of the metrics token can read their samples. Such a holder can also count totals from them.
 
 ### Storage directory
 
@@ -142,7 +142,7 @@ The storage directory holds:
 
 | Path                     | What it holds                                                            |
 | ------------------------ | ------------------------------------------------------------------------ |
-| `collector.json`         | The app token, the collector secret key and the read token               |
+| `collector.json`         | The metrics token, the collector secret key and the read token           |
 | `app-storage/`           | The install logs, the local database and the copy of the shared database |
 | `pear-runtime/corestore` | The data of the updater                                                  |
 
@@ -199,7 +199,7 @@ To stop the collector, push Ctrl+C.
 | ------------------------ | ------------------------------------------- | ----------------------------------------------------------------------------------- |
 | `--storage <dir>`        | See [Storage directory](#storage-directory) | Sets the storage directory                                                          |
 | `--init`                 |                                             | Makes the keys for a new app, prints the tokens and stops                           |
-| `--public`               |                                             | With `--init`: makes a public app token                                             |
+| `--public`               |                                             | With `--init`: makes a public metrics token                                         |
 | `--blind-peer <key>`     | No blind peer                               | With `--init`: adds a blind peer to the tokens. You can give it more than one time. |
 | `--tokens`               |                                             | Prints the tokens again and stops                                                   |
 | `--bootstrap <nodes>`    | The public DHT                              | Sets the DHT bootstrap nodes, as `host:port,host:port`, for a test network          |
@@ -271,7 +271,7 @@ An install counts one time in a total. Do not add up the installs of more than o
 
 ### Try it locally
 
-`npm run dev:network` starts a test network and a blind peer on this machine. It prints the commands to run next. `npm run dev:install -- <app token> <bootstrap>` starts a fake install that sends a sample each 5 seconds. To try the public scenario, add `--public` to the `--init` command.
+`npm run dev:network` starts a test network and a blind peer on this machine. It prints the commands to run next. `npm run dev:install -- <metrics token> <bootstrap>` starts a fake install that sends a sample each 5 seconds. To try the public scenario, add `--public` to the `--init` command.
 
 To try a collector without a blind peer, run `npm run dev:network -- --no-blind-peer`. This starts only the test network. Then add `--direct` at the end of the command for the fake install. With `--direct`, the fake install looks up the topic and connects to the collectors that it finds. With a blind peer, `--direct` makes the fake install send on the two paths.
 
@@ -302,7 +302,7 @@ await collector.ready()
 | `swarm`              | Both      |                          | The Hyperswarm                                                           |
 | `readToken`          | Both      |                          | The read token                                                           |
 | `readOnly`           | Both      | `false`                  | `true` selects the read-only mode                                        |
-| `token`              | Collect   |                          | The app token                                                            |
+| `token`              | Collect   |                          | The metrics token                                                        |
 | `collectorSecretKey` | Collect   |                          | The collector secret key, as a buffer                                    |
 | `interval`           | Collect   | 60,000 ms                | The time between two counts                                              |
 | `maxOutage`          | Collect   | 3,600,000 ms             | The same as `--max-outage`, in ms                                        |

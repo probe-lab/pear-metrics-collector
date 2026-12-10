@@ -27,7 +27,7 @@ module.exports = class Collector extends ReadyResource {
    *   collectors of the app write, and needs only the read token. False, the
    *   default, makes this one more collector of the app: it reads the logs
    *   of the installs and writes totals.
-   * @param {string} [opts.token] - The app token. Not with `readOnly`.
+   * @param {string} [opts.token] - The metrics token. Not with `readOnly`.
    * @param {Buffer} [opts.collectorSecretKey] - The collector secret key.
    *   Not with `readOnly`.
    * @param {number} [opts.interval] - See lib/collector.js for this and the
@@ -59,7 +59,7 @@ module.exports = class Collector extends ReadyResource {
    * collector, and returns the read token. See lib/collector.js.
    *
    * @param {Corestore} store
-   * @param {string} token - The app token.
+   * @param {string} token - The metrics token.
    * @returns {Promise<string>}
    */
   static readToken(store, token) {

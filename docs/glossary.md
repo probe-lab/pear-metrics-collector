@@ -188,12 +188,12 @@ _Avoid_: downtime, gap
 
 ## Keys and access
 
-**App token**:
+**Metrics token**:
 The text that is in each copy of the app. It has the referrer, the blind peers and, in the sealed scenario, the collector public key.
-_Avoid_: invite, app key, config, `APP_TOKEN`
+_Avoid_: app token, invite, app key, config, `APP_TOKEN`
 
 **Referrer**:
-The key in the app token from which the topic of the app comes. The blind peers keep the install logs of the app under this key.
+The key in the metrics token from which the topic of the app comes. The blind peers keep the install logs of the app under this key.
 _Avoid_: app key, app ID, `APP_DB_KEY`
 
 **Collector key pair**:
@@ -209,11 +209,11 @@ The text that gives read access to the totals of one app. It has the key of the 
 _Avoid_: dashboard key, view key, `READ_TOKEN`
 
 **`collector.json`**:
-The file in the storage directory of each collector with the app token, the collector secret key and the read token.
+The file in the storage directory of each collector with the metrics token, the collector secret key and the read token.
 _Avoid_: keys file, config
 
 **Scenario**:
-What the app token lets a holder do with the samples: sealed or public. The scenario is not the mode.
+What the metrics token lets a holder do with the samples: sealed or public. The scenario is not the mode.
 _Avoid_: mode, privacy level
 
 **Sealed scenario**:
@@ -221,13 +221,13 @@ The default scenario. The samples are sealed entries, and only collectors can re
 _Avoid_: private scenario, encrypted mode
 
 **Public scenario**:
-The scenario in which the samples are plain. Each holder of the app token can read them.
+The scenario in which the samples are plain. Each holder of the metrics token can read them.
 _Avoid_: open scenario, plain mode
 
 ## Network
 
 **Topic of the app**:
-The DHT topic that comes from the app token. Collectors announce on it, and installs and other collectors find them there.
+The DHT topic that comes from the metrics token. Collectors announce on it, and installs and other collectors find them there.
 _Avoid_: swarm topic, app topic key
 
 **Topic of the shared database**:
@@ -279,7 +279,7 @@ The SOW uses some terms that the code no longer has:
 | App autobee          | Install logs, and the shared database for the totals                     |
 | `APP_DB_KEY`         | Referrer, and the key of the shared database in the read token           |
 | `APP_SECRET`         | No term. A collector accepts a log by its join entry.                    |
-| `APP_TOKEN`          | App token                                                                |
+| `APP_TOKEN`          | Metrics token                                                            |
 | `COLLECTOR_KEY`      | Collector key pair. A writer of the shared database has its own log key. |
 | `INSTALL_KEY`        | Log key                                                                  |
 | View, aggregate view | Total                                                                    |

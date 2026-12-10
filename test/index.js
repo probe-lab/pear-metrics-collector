@@ -1082,7 +1082,7 @@ test('direct: a peer without the key of the private database cannot download it'
   const database = collector.installs.core
   t.ok(database.length > 0, 'the private database has rows')
 
-  // A peer with the app token and the key of one install log
+  // A peer with the metrics token and the key of one install log
   const store = new Corestore(await tmp(t))
   const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
   const wakeup = new Wakeup()
@@ -1424,7 +1424,7 @@ test('collectors: sealed, a peer without the collector secret key gets no list a
   await install.sample({ n: 1 })
   await saved
 
-  // The keys that the app token gives: the one of the session of the
+  // The keys that the metrics token gives: the one of the session of the
   // installs, and the one of the session of the collectors in the public
   // scenario
   const { referrer } = net.fields
@@ -1466,7 +1466,7 @@ test('collectors: sealed, a peer without the collector secret key gets no list a
   t.is(offered.length, 0, 'no core is offered to it')
 })
 
-test('collectors: public, a peer with only the app token gets the list', async (t) => {
+test('collectors: public, a peer with only the metrics token gets the list', async (t) => {
   const net = await createNetwork(t, { sealed: false, direct: true })
   const collector = await startCollector(t, net)
   const install = await createInstall(t, net)
@@ -1479,7 +1479,7 @@ test('collectors: public, a peer with only the app token gets the list', async (
   await saved
   await install.close()
 
-  // A collector of someone else: the same app token, a secret key of its own
+  // A collector of someone else: the same metrics token, a secret key of its own
   const { secretKey } = crypto.encryptionKeyPair()
   const other = await startCollector(t, net, { collectorSecretKey: secretKey })
 
@@ -1832,7 +1832,7 @@ test('writers: public, a peer in the session of the collectors cannot become a w
   const collector = await startCollector(t, net)
   await collector.shared.write({ put: { 'agg/a': row(1) } })
 
-  // The keys that the app token gives. The second one opens the session of
+  // The keys that the metrics token gives. The second one opens the session of
   // the collectors.
   const { referrer } = net.fields
   const keys = [
@@ -2868,7 +2868,7 @@ test('read token: the format does not change by accident', (t) => {
   t.alike(ReadToken.decode(literal), fields)
 })
 
-test('read token: is not an app token, and the other way around', (t) => {
+test('read token: is not a metrics token, and the other way around', (t) => {
   const { token } = Keys.create([crypto.randomBytes(32)])
 
   t.exception(() => ReadToken.decode(token), /invalid token: not a read token/)
@@ -2933,7 +2933,7 @@ test('read token: reads the totals of the collector with the same store', async 
   t.is(await Collector.readToken(store, net.token), token, 'the same after the collector ran')
 })
 
-test('read token: has no blind peer when the app token has none', async (t) => {
+test('read token: has no blind peer when the metrics token has none', async (t) => {
   const store = new Corestore(await tmp(t))
   t.teardown(() => store.close())
   const { token } = Keys.create([])
@@ -3639,7 +3639,7 @@ test('reader: refuses a token that is not a read token', async (t) => {
     await store.close()
   })
 
-  t.exception(() => new Reader(store, { dht, token: net.token }), /invalid token/, 'app token')
+  t.exception(() => new Reader(store, { dht, token: net.token }), /invalid token/, 'metrics token')
   t.exception(() => new Reader(store, { dht, token: '' }), /invalid token/, 'empty')
 })
 

@@ -1,7 +1,7 @@
 // A fake app install: writes a log the way pear-metrics does and sends it to
-// the blind peer from the app token. With --direct it also connects to the
+// the blind peer from the metrics token. With --direct it also connects to the
 // collectors on the DHT topic of the app. One sample every 5 seconds.
-// Usage: bare scripts/dev-install.js <app token> [bootstrap] [--direct]
+// Usage: bare scripts/dev-install.js <metrics token> [bootstrap] [--direct]
 // Without bootstrap nodes it uses the public DHT.
 const BlindPeering = require('blind-peering')
 const Corestore = require('corestore')
@@ -24,7 +24,7 @@ main()
 async function main() {
   const [token, bootstrap] = Bare.argv.slice(2).filter((arg) => arg !== '--direct')
   if (!token) {
-    console.error('Usage: bare scripts/dev-install.js <app token> [bootstrap] [--direct]')
+    console.error('Usage: bare scripts/dev-install.js <metrics token> [bootstrap] [--direct]')
     Bare.exit(1)
   }
 
