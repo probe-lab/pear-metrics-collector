@@ -18,6 +18,7 @@ This package is in early development. It announces itself on a DHT topic of the 
   - [Retention](#retention)
   - [Several collectors](#several-collectors)
   - [Try it locally](#try-it-locally)
+  - [Use it as a module](#use-it-as-a-module)
 - [Related Repositories](#related-repositories)
 - [OS Support](#os-support)
 - [Requirements](#requirements)
@@ -212,6 +213,39 @@ To try a collector with no blind peer, run `npm run dev:network -- --no-blind-pe
 
 An app that sends over the public DHT, such as `snake`, cannot reach a local test network. For it, run `npm run dev:network -- --public`: this starts only the blind peer, on the public DHT. Leave out the bootstrap nodes in the other commands.
 
+### Use it as a module
+
+The package exports one class, `Collector`. [pear-dashboard] uses it.
+
+```js
+const Collector = require('pear-metrics-collector')
+
+// One more collector of the app, with the three fields of collector.json
+const collector = new Collector(store, { swarm, token, collectorSecretKey, readToken })
+
+// Reads the totals only: needs the read token and nothing else
+const reader = new Collector(store, { swarm, readToken, readOnly: true })
+
+await collector.ready()
+```
+
+`store` is a Corestore that the caller does not replicate with other peers, and `swarm` is a Hyperswarm. The two stay open when the collector closes.
+
+| Member                                                 | Read-only           | Collects |
+| ------------------------------------------------------ | ------------------- | -------- |
+| `bee`: the totals, as a Hyperbee                       | Yes                 | Yes      |
+| `connected`, and the events `connect` and `disconnect` | Yes                 | Yes      |
+| The event `update`: the totals changed                 | Yes                 | Yes      |
+| `writable`: it can write totals                        | Always `false`      | Yes      |
+| `installs`: the rows per install, as a Hyperbee        | `null`              | Yes      |
+| `install(key)`, `samples(key, opts)`                   | The promise rejects | Yes      |
+| `remove(keys)`, `total(key)`, `summarize()`            | The promise rejects | Yes      |
+| The events `accept`, `reject`, `sample` and `skip`     | No                  | Yes      |
+
+A read-only collector joins no topic and announces nothing. It connects to the blind peers of the read token and to the collectors that are online, and it keeps its own copy of the totals. To change the mode, close the collector and make a new one.
+
+`samples(key, { from, to, wait })` gives the samples of one install in a time range, oldest first, read from its log. The collector has the entries that it read since it saw the log for the first time. With `wait`, a time in ms, it also asks the connected peers for the entries that it does not have. `key` is the log key of the install, as a buffer or as the text in the rows `inst/<log key>/`.
+
 ## Related Repositories
 
 Pear has official templates for desktop, terminal, short-lived CLI, and mobile apps. See [Start from a template][from-a-template] to compare them and pick the one that matches what you're shipping.
@@ -402,7 +436,8 @@ The platform-specific `make:<platform>-<arch>` scripts build unsigned standalone
 - `bin.mjs` - CLI entrypoint and runtime wiring
 - `app.js` - update resource used by the entrypoint
 - `workers/main.js` - Bare worker: updates and the collector
-- `lib/collector.js` - finds installs and reads their samples
+- `index.js` - the class that the package exports: a collector, or with `readOnly` a reader of the totals
+- `lib/collector.js` - finds installs, reads their samples and writes totals
 - `lib/shared.js` - the shared database with the totals
 - `lib/reader.js` - reads the shared database of a collector with its read token
 - `lib/keys.js` - creates, saves and loads the collector's keys
@@ -423,6 +458,7 @@ The platform-specific `make:<platform>-<arch>` scripts build unsigned standalone
 [from-a-template]: https://docs.pears.com/p2p/getting-started/from-a-template/
 [hello-pear-bare]: https://github.com/holepunchto/hello-pear-bare
 [pear-metrics]: https://github.com/probe-lab/pear-metrics
+[pear-dashboard]: https://github.com/probe-lab/pear-dashboard
 [hello-pear-daemon]: https://github.com/holepunchto/hello-pear-daemon
 [hello-pear-worker]: https://github.com/holepunchto/hello-pear-worker
 [pear-runtime]: https://github.com/holepunchto/pear-runtime
