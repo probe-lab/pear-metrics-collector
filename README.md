@@ -35,6 +35,7 @@ It is built on the [hello-pear-bare] template:
 - [Usage](#usage)
   - [Start the collector](#start-the-collector)
   - [Options](#options)
+  - [Run it on a server](#run-it-on-a-server)
   - [Terminal commands](#terminal-commands)
   - [Read the totals](#read-the-totals)
   - [Try it locally](#try-it-locally)
@@ -203,11 +204,37 @@ To stop the collector, push Ctrl+C.
 | `--blind-peer <key>`     | No blind peer                               | With `--init`: adds a blind peer to the tokens. You can give it more than one time. |
 | `--tokens`               |                                             | Prints the tokens again and stops                                                   |
 | `--bootstrap <nodes>`    | The public DHT                              | Sets the DHT bootstrap nodes, as `host:port,host:port`, for a test network          |
+| `--port <port>`          | A random port                               | Sets the UDP port of the DHT node. See [Run it on a server](#run-it-on-a-server)    |
 | `--max-outage <minutes>` | 60                                          | After an outage up to this time, the collector reads the samples that it missed     |
 | `--retention <days>`     | 7                                           | Sets the time to keep each entry of an install log                                  |
 | `--no-updates`           | `npm start` gives it                        | Disables the OTA updates for this run                                               |
 
 [docs/install-logs.md](docs/install-logs.md) explains `--max-outage` and `--retention`.
+
+### Run it on a server
+
+On a server with a public IP address, installs can connect to the collector directly. Behind a firewall or a NAT, each connection needs a hole punch. A hole punch takes longer, and it fails when the install and the collector are both behind a NAT that changes the port for each connection. An install that cannot connect still sends its samples through the blind peers.
+
+Without `--port`, the DHT node of the collector takes a random UDP port at each start. Give the collector a fixed port, and open that port for incoming UDP in the firewall of the server:
+
+```sh
+npm start -- --storage ./collector --port 49737
+```
+
+If the port is not free, the collector prints an error and stops.
+
+After the start, the collector prints one of these lines:
+
+| Line                                                                       | Meaning                                                |
+| -------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `DHT node <host>:<port>: public, peers connect directly`                   | Other DHT nodes reached the collector on this address. |
+| `DHT node on UDP port <port>: firewalled, peers connect with a hole punch` | No DHT node reached the port from outside.             |
+
+The first check is at the start. The DHT node checks again after about 20 minutes and when its address changes. The collector prints the line again when the result is different.
+
+If a NAT or a container forwards the port, use the same port number on the two sides. The DHT node stays firewalled when the port that other nodes see is not the port that it listens on.
+
+A public DHT node also becomes a permanent node of the DHT after about 20 minutes. It then answers requests from other nodes of the network.
 
 ### Terminal commands
 

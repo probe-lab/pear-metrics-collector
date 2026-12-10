@@ -3,7 +3,18 @@ const PearRuntime = require('pear-runtime')
 const ReadyResource = require('ready-resource')
 
 module.exports = class App extends ReadyResource {
-  constructor({ dir, app, updates, version, upgrade, name, bootstrap, maxOutage, retention }) {
+  constructor({
+    dir,
+    app,
+    updates,
+    version,
+    upgrade,
+    name,
+    bootstrap,
+    port,
+    maxOutage,
+    retention
+  }) {
     super()
 
     this.dir = dir
@@ -13,6 +24,7 @@ module.exports = class App extends ReadyResource {
     this.upgrade = upgrade
     this.name = name
     this.bootstrap = bootstrap
+    this.port = port
     this.maxOutage = maxOutage
     this.retention = retention
 
@@ -30,7 +42,8 @@ module.exports = class App extends ReadyResource {
       this.app || '',
       this.bootstrap || '',
       this.maxOutage || '',
-      this.retention || ''
+      this.retention || '',
+      this.port || ''
     ])
     this.pipe = new FramedStream(this.IPC)
 
@@ -75,6 +88,11 @@ module.exports = class App extends ReadyResource {
 
     if (message.startsWith('repl ')) {
       this.emit('reply', message.slice('repl '.length))
+      return
+    }
+
+    if (message.startsWith('fatal ')) {
+      this.emit('fatal', new Error(message.slice('fatal '.length)))
       return
     }
 
