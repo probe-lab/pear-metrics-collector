@@ -4,7 +4,9 @@ This document explains the rows that the collector writes, and when it writes th
 
 ## Periods and groups
 
-The collector counts one total for each period and group. A period is 5 minutes, in UTC. The name of a period is its start time, such as `2026-12-02T10:05`.
+The collector counts one total for each period and group. A period is 5 minutes (`5m`), 1 hour (`1h`) or 1 day (`1d`), in UTC. Thus each sample is in three periods. The name of a period is its start time, such as `2026-12-02T10:05`.
+
+The collector keeps the sample rows per 5 minutes. The total of a longer period adds up the sample rows of all short periods in it. It is not the sum of the short totals: an install counts one time in the total of a day, with its last flag and state of the day, and the gauges are taken over all samples of the day.
 
 The period of a sample comes from the `time` field of the sample, thus from the clock of the install. The group comes from three fields of the sample: `<version>/<platform>/<process>`.
 
@@ -14,17 +16,17 @@ The period of a sample comes from the `time` field of the sample, thus from the 
 | -------------------------------------------- | -------- | --------------------------------------------------------------- |
 | `inst/<log key>/info`                        | Local    | The time when the collector accepted the log                    |
 | `inst/<log key>/latest`                      | Local    | The newest sample that the collector read, and its entry number |
-| `samples/<period>/<group>/<log key>/<entry>` | Local    | What one sample adds to the total                               |
-| `dirty/<period>/<group>`                     | Local    | A mark: the total of this period and group has new sample rows  |
+| `samples/<period>/<group>/<log key>/<entry>` | Local    | What one sample adds to the totals, per period of 5 minutes     |
+| `dirty/<length>/<period>/<group>`            | Local    | A mark: the total of this period and group has new sample rows  |
 | `counted`                                    | Local    | The time of the last count                                      |
-| `agg/<group>/<period>`                       | Shared   | The total, as `{ "count": <samples>, "value": <total> }`        |
+| `agg/<group>/<length>/<period>`              | Shared   | The total, as `{ "count": <samples>, "value": <total> }`        |
 | `writer/<log key>`                           | Shared   | One row for each collector that a writer added                  |
 
 The local database stays on the machine of the collector. It has data about each install, so the collector never shares it. The shared database has only the totals, because each holder of the read token gets each row in it. `cat` in the terminal shows only the value of a total, not its count.
 
 ## From a sample to a row
 
-When the collector reads a sample, it writes three rows in one batch: `inst/<log key>/latest`, the sample row and the mark. The mark and the row are in the same batch, so the mark stays after a restart.
+When the collector reads a sample, it writes these rows in one batch: `inst/<log key>/latest`, the sample row and one mark for each length. The marks and the row are in the same batch, so the marks stay after a restart.
 
 Counters in a sample are running totals since pear-metrics started its counters. Thus the sample row has the difference to the sample before it in the same log. Each sample also has a `start` field: the time when the counters started at 0. pear-metrics sets it at each `enable()`, for example after a restart of the app. If `start` changes, the sample row has the full counters of the sample.
 
@@ -39,23 +41,25 @@ One time each minute, the collector does the count:
 1. It saves the time in `counted`.
 2. If it is not a writer of the shared database, it asks to be added and stops here (see [Writers](collectors.md#writers)).
 3. It finds the marks of the periods that are over. A period is over 1 minute after its end.
-4. For each mark, it adds up all sample rows of the period and group again.
+4. For each mark, it adds up all sample rows of the period and group again. For the total of a day, it reads the sample rows of each 5 minutes of that day.
 5. It writes each total that has more samples than the row in the shared database. One entry of the shared database holds 250 totals at most. More totals go into the next entries.
 6. It removes the marks.
-7. It removes the sample rows of the periods that are more than 24 hours old.
+7. It removes the sample rows that no total needs: when each period that a row is in ended more than 24 hours ago. That is 24 hours after the end of its day.
 8. It drops the old entries of the install logs (see [Retention](install-logs.md#retention)).
 
-For example, a sample from 10:03 UTC is in the period `10:00`. The period ends at 10:05 and is over at 10:06. The first count at or after 10:06 writes the total, thus between 10:06 and 10:07. A dashboard gets no row for a period while the period runs.
+For example, a sample from 10:03 UTC is in the period `5m/2026-12-02T10:00`. The period ends at 10:05 and is over at 10:06. The first count at or after 10:06 writes the total, thus between 10:06 and 10:07. The total of the hour `1h/2026-12-02T10:00` is written between 11:01 and 11:02, and the total of the day `1d/2026-12-02T00:00` between 00:01 and 00:02 the next day. A dashboard gets no row for a period while the period runs.
 
 The collector writes the totals before it removes the marks. If the collector stops between the two steps, it counts the same totals again at the next count. The result is the same, so it does not write them again.
 
-In the terminal, `cat agg/<group>/<period>` also shows a total that the collector did not write yet. The collector counts it from the sample rows at that time.
+In the terminal, `cat agg/<group>/<length>/<period>` also shows a total that the collector did not write yet. The collector counts it from the sample rows at that time.
 
 ## Late samples
 
-A sample can come after the count of its period. For example, the install was offline, or the collector gets the log later from a blind peer or from another collector. The collector then writes the sample row and marks the period again. The next count counts the period again, and writes the total if it has more samples.
+A sample can come after the count of its period. For example, the install was offline, or the collector gets the log later from a blind peer or from another collector. The collector then writes the sample row and marks its periods again. The next count counts each period that is over again, and writes the total if it has more samples.
 
-A sample counts if its time is less than 24 hours before the clock of the collector. Thus the collector keeps sample rows for 24 hours, and removes older rows at the count.
+A sample counts if its time is less than 24 hours before the clock of the collector. Thus the total of a day can change until 24 hours after the end of the day, and the collector keeps the sample rows of a day until then.
+
+Each late sample makes the collector count its day again from all sample rows of the day. With many installs, that is the largest work of a count.
 
 ## Two totals for one period
 

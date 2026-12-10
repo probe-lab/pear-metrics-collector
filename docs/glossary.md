@@ -147,7 +147,7 @@ The newest sample of a log when a collector first sees the log. The collector sa
 _Avoid_: baseline, first sample
 
 **Period**:
-5 minutes in UTC, with the name of its start time. Each total is for one period.
+A time in UTC of one length: 5 minutes, 1 hour or 1 day. It has the name of its start time, such as `1h/2026-12-02T10:00`. Each total is for one period.
 _Avoid_: bucket, time slot, window, interval
 
 **Group**:

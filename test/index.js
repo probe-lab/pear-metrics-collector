@@ -24,14 +24,16 @@ const ReadToken = require('../lib/read-token')
 const Reader = require('../lib/reader')
 const repl = require('../lib/repl')
 const Shared = require('../lib/shared')
+const totals = require('../lib/totals')
 const types = require('../lib/types')
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
-// One time for all samples, so they share a total. Its 5 minutes are over, so
-// the next count step writes the total.
-const TIME = Date.now() - 10 * MINUTE
+// One time for all samples, so they share a total. Its 5 minutes and its hour
+// are over, so the next count step writes the totals. Its day is over only
+// after midnight UTC.
+const TIME = Date.now() - 2 * MINUTE - ((Date.now() - 2 * MINUTE) % HOUR) - 10 * MINUTE
 
 test('reads the samples of an install that joins while it runs', async (t) => {
   const net = await createNetwork(t)
@@ -1677,21 +1679,25 @@ test('writers: a collector that is not a writer yet keeps its totals for later',
   await second.summarize()
   t.absent(second.shared.autobee.writable, 'no writer is online to add it')
   t.is(await total(second), null, 'no total')
-  t.is(await repl.run(second.installs, 'ls dirty'), bucketName(TIME) + '/', 'the mark stays')
+  t.is(await repl.run(second.installs, 'ls dirty/5m'), bucketName(TIME) + '/', 'the mark stays')
   const pending = await second.pending()
   t.alike(
     pending.map(({ key }) => key),
-    ['agg/1.0.0/darwin/worker/' + bucketName(TIME)],
-    'the total waits'
+    [
+      'agg/1.0.0/darwin/worker/1d/' + bucketName(TIME, DAY),
+      'agg/1.0.0/darwin/worker/1h/' + bucketName(TIME, HOUR),
+      'agg/1.0.0/darwin/worker/5m/' + bucketName(TIME)
+    ],
+    'the totals wait'
   )
-  t.is(pending[0].value.installs, 1, 'and is counted from the sample rows')
+  t.is(pending[0].value.installs, 1, 'and are counted from the sample rows')
 
   const first = await startCollector(t, net, { store })
   t.ok(await waitUntil(() => second.shared.autobee.writable), 'the first adds it')
   await second.summarize()
   t.is((await total(second)).installs, 1, 'the total of the time before')
-  t.is(await repl.run(second.installs, 'ls dirty'), '(empty)')
-  t.alike(await second.pending(), [], 'no total waits')
+  t.is(await repl.run(second.installs, 'ls dirty/5m'), '(empty)')
+  t.alike(await pending5m(second), [], 'no total of 5 minutes waits')
   t.ok(await waitForRows(first.shared, await rows(second.shared)), 'the first has the total')
 })
 
@@ -1956,7 +1962,7 @@ test('writers: a new collector does not replace an old total that counts more sa
   const next = waitFor(late, 'sample', (key, value) => value.n === 4)
   await install.sample({ ...sample({}, requests(45, 0)), n: 4 })
   await next
-  const key = 'agg/1.0.0/darwin/worker/' + bucketName(TIME)
+  const key = 'agg/1.0.0/darwin/worker/5m/' + bucketName(TIME)
   t.alike(
     await late.total(key),
     {
@@ -2324,7 +2330,82 @@ test('totals: one per version, platform, process and 5 minutes', async (t) => {
   t.is(await run('ls agg'), '1.0.0/\n1.0.1/')
   t.is(await run('ls agg/1.0.0'), 'darwin/\nlinux/')
   t.is(await run('ls agg/1.0.0/darwin'), 'bare/\nworker/')
-  t.is(await run('ls agg/1.0.0/darwin/worker'), `${bucketName(earlier)}\n${bucketName(TIME)}`)
+  t.is(await run('ls agg/1.0.0/darwin/worker/5m'), `${bucketName(earlier)}\n${bucketName(TIME)}`)
+})
+
+test('totals: one per period of 5 minutes, 1 hour and 1 day', async (t) => {
+  const { collector, send } = await startTotals(t, 2)
+  const { hour, day } = pastHour()
+  const run = (line) => repl.run(collector.shared.bee, line)
+  const value = (installs, samples, firewalled) => ({
+    installs,
+    samples,
+    dht: { game: { installs, firewalled } }
+  })
+
+  await send(0, sample({ game: true }, { time: hour + MINUTE }))
+  await send(0, sample({ game: false }, { time: hour + 20 * MINUTE }))
+  await send(1, sample({ game: true }, { time: hour + 20 * MINUTE }))
+  await collector.summarize(day + DAY + MINUTE)
+
+  t.is(await run('ls agg/1.0.0/darwin/worker'), '1d/\n1h/\n5m/')
+  t.alike(await total(collector, hour + MINUTE), value(1, 1, 1))
+  t.alike(await total(collector, hour + 20 * MINUTE), value(2, 2, 1))
+  // Install 0 counts once, with its last sample
+  t.alike(await total(collector, hour, HOUR), value(2, 3, 1))
+  t.alike(await total(collector, day, DAY), value(2, 3, 1))
+  t.is(await run('ls agg/1.0.0/darwin/worker/1h'), bucketName(hour, HOUR))
+  t.is(await run('ls agg/1.0.0/darwin/worker/1d'), bucketName(day, DAY))
+})
+
+test('totals: a total of an hour or a day is written one minute after it is over', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const { hour, day } = pastHour()
+
+  await send(0, sample({ game: true }, { time: hour }))
+  await collector.summarize(hour + HOUR + MINUTE - 1)
+  t.ok(await total(collector, hour), '5 minutes')
+  t.is(await total(collector, hour, HOUR), null, 'not the hour')
+
+  await collector.summarize(hour + HOUR + MINUTE)
+  t.is((await total(collector, hour, HOUR)).samples, 1, 'the hour')
+  t.is(await total(collector, day, DAY), null, 'not the day')
+  t.is(await repl.run(collector.installs, 'ls dirty'), '1d/', 'the mark of the day stays')
+
+  await collector.summarize(day + DAY + MINUTE)
+  t.is((await total(collector, day, DAY)).samples, 1, 'the day')
+  t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)')
+})
+
+test('totals: cat shows the running total of a day', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const now = Date.now()
+  const day = now - (now % DAY)
+  const path = 'agg/1.0.0/darwin/worker/1d/' + bucketName(day, DAY)
+  const both = [collector.shared.bee, collector.installs]
+  const run = (line) => repl.run(both, line, { total: (key) => collector.total(key) })
+
+  await send(0, sample({ game: true }, { time: now }))
+  await collector.summarize(now)
+
+  t.is(await total(collector, day, DAY), null, 'not written')
+  t.ok((await run('cat ' + path)).includes('"samples": 1'))
+})
+
+test('totals: a sample is in 5 minutes, an hour and a day', (t) => {
+  const time = Date.parse('2026-12-02T10:07:30Z')
+  t.is(totals.row(time), '2026-12-02T10:05')
+  t.alike(totals.periods(time), [
+    '5m/2026-12-02T10:05',
+    '1h/2026-12-02T10:00',
+    '1d/2026-12-02T00:00'
+  ])
+  t.is(totals.rows('5m/2026-12-02T10:05').join(), '2026-12-02T10:05')
+  t.is(totals.rows('1h/2026-12-02T10:00').length, 12)
+  t.is(totals.rows('1d/2026-12-02T00:00').length, 288)
+  t.is(totals.rows('1d/2026-12-02T00:00').at(-1), '2026-12-02T23:55')
+  t.alike(totals.rows('2h/2026-12-02T10:00'), [], 'not a length')
+  t.alike(totals.rows('1h/x'), [], 'not a time')
 })
 
 test('totals: a total is not written before its 5 minutes are over', async (t) => {
@@ -2339,7 +2420,7 @@ test('totals: a total is not written before its 5 minutes are over', async (t) =
 
   t.is(await total(collector, now), null)
   t.is(collector.shared.autobee.local.length, length, 'no entry')
-  t.is(await repl.run(collector.installs, 'ls dirty'), bucketName(now) + '/', 'the mark stays')
+  t.is(await repl.run(collector.installs, 'ls dirty/5m'), bucketName(now) + '/', 'the mark stays')
 })
 
 test('totals: a total is written one time, one minute after its 5 minutes are over', async (t) => {
@@ -2356,7 +2437,7 @@ test('totals: a total is written one time, one minute after its 5 minutes are ov
 
   t.is((await total(collector, now)).samples, 2)
   t.is(collector.shared.autobee.local.length, length + 1, 'one entry')
-  t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)', 'the mark is gone')
+  t.is(await repl.run(collector.installs, 'ls dirty/5m'), '(empty)', 'the mark is gone')
 })
 
 test('totals: a late sample for a written total is written at the next count step', async (t) => {
@@ -2389,7 +2470,7 @@ test('totals: one count step writes its totals in one entry', async (t) => {
 
   t.is(Object.keys(await rows(collector.shared)).length, 3, 'three totals')
   t.is(collector.shared.autobee.local.length, length + 1, 'one entry')
-  t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)')
+  t.is(await repl.run(collector.installs, 'ls dirty/5m'), '(empty)')
 })
 
 test('totals: a count step with more than 250 totals writes them in several entries', async (t) => {
@@ -2401,14 +2482,14 @@ test('totals: a count step with more than 250 totals writes them in several entr
   for (let i = 0; i < 251; i++) {
     const path = `${bucketName(TIME)}/1.0.${i}/darwin/worker`
     batch.tryPut(b4a.from(`samples/${path}/aaa/0000000001`), b4a.from('{}'))
-    batch.tryPut(b4a.from(`dirty/${path}`), b4a.from('true'))
+    batch.tryPut(b4a.from(`dirty/5m/${path}`), b4a.from('true'))
   }
   await batch.flush()
   await collector.summarize()
 
   t.is(Object.keys(await rows(collector.shared)).length, 251, 'all totals')
   t.is(collector.shared.autobee.local.length, length + 2, 'two entries')
-  t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)')
+  t.is(await repl.run(collector.installs, 'ls dirty/5m'), '(empty)')
 })
 
 test('totals: a late sample corrects its total, up to 24 hours', async (t) => {
@@ -2431,7 +2512,7 @@ test('totals: a late sample corrects its total, up to 24 hours', async (t) => {
 
 test('totals: a late sample raises the count, and the new total replaces the row', async (t) => {
   const { collector, send } = await startTotals(t, 2)
-  const path = 'agg/1.0.0/darwin/worker/' + bucketName(TIME)
+  const path = 'agg/1.0.0/darwin/worker/5m/' + bucketName(TIME)
   const game = (installs, firewalled) => ({ dht: { game: { installs, firewalled } } })
 
   await send(0, sample({ game: true }))
@@ -2568,19 +2649,21 @@ test('totals: samples that are read again count once', async (t) => {
   t.alike(await total(second), before)
 })
 
-test('totals: the sample rows are deleted after 24 hours, the totals stay', async (t) => {
+test('totals: the sample rows are deleted 24 hours after their day, the totals stay', async (t) => {
   const { collector, send } = await startTotals(t, 1)
   const run = (line) => repl.run(collector.installs, line)
+  const end = TIME - (TIME % DAY) + DAY
   await send(0, sample({ game: true }))
   await collector.summarize()
 
-  await collector.summarize(TIME + 23 * HOUR)
+  await collector.summarize(end + DAY - 1)
   t.is(await run('ls samples'), bucketName(TIME) + '/', 'kept for late samples')
 
-  await collector.summarize(TIME + 25 * HOUR)
+  await collector.summarize(end + DAY)
   t.is(await run('ls samples'), '(empty)')
   t.is(await run('ls dirty'), '(empty)')
   t.is((await total(collector)).installs, 1)
+  t.is((await total(collector, TIME, DAY)).installs, 1)
 })
 
 test('totals: are in the shared database, and nothing else is', async (t) => {
@@ -2589,14 +2672,13 @@ test('totals: are in the shared database, and nothing else is', async (t) => {
   await send(1, sample({ game: false }))
   await collector.summarize()
 
-  const path = 'agg/1.0.0/darwin/worker/' + bucketName(TIME)
+  const path = 'agg/1.0.0/darwin/worker/5m/' + bucketName(TIME)
   const expected = {
     [path]: row(2, { installs: 2, samples: 2, dht: { game: { installs: 2, firewalled: 1 } } })
   }
   t.alike(await rows(collector.shared), expected)
-  t.is(
-    await repl.run(collector.installs, 'ls'),
-    'counted\ninst/\nsamples/',
+  t.absent(
+    (await repl.run(collector.installs, 'ls')).includes('agg/'),
     'no totals with the installs'
   )
 
@@ -2614,14 +2696,14 @@ test('totals: a total that is counted again stays the same', async (t) => {
 
   // As after a crash between the total and the mark that it is counted
   const batch = collector.installs.write()
-  batch.tryPut(b4a.from(`dirty/${bucketName(TIME)}/1.0.0/darwin/worker`), b4a.from('true'))
+  batch.tryPut(b4a.from(`dirty/5m/${bucketName(TIME)}/1.0.0/darwin/worker`), b4a.from('true'))
   await batch.flush()
   await collector.summarize()
 
   t.is(Object.keys(before).length, 1)
   t.alike(await rows(collector.shared), before)
   t.is(collector.shared.autobee.local.length, length, 'and is not written again')
-  t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)')
+  t.is(await repl.run(collector.installs, 'ls dirty/5m'), '(empty)')
 })
 
 test('totals: a restart before the mark is deleted gives the same row', async (t) => {
@@ -2635,7 +2717,7 @@ test('totals: a restart before the mark is deleted gives the same row', async (t
 
   // The total is written, and the mark is still there
   const batch = first.collector.installs.write()
-  batch.tryPut(b4a.from(`dirty/${bucketName(TIME)}/1.0.0/darwin/worker`), b4a.from('true'))
+  batch.tryPut(b4a.from(`dirty/5m/${bucketName(TIME)}/1.0.0/darwin/worker`), b4a.from('true'))
   await batch.flush()
   await first.collector.close()
 
@@ -2645,7 +2727,7 @@ test('totals: a restart before the mark is deleted gives the same row', async (t
   t.is(Object.keys(before).length, 1)
   t.alike(await rows(second.shared), before)
   t.is(second.shared.autobee.local.length, length, 'and it is not written again')
-  t.is(await repl.run(second.installs, 'ls dirty'), '(empty)')
+  t.is(await repl.run(second.installs, 'ls dirty/5m'), '(empty)')
 })
 
 test('totals: a crash before the marks are deleted gives the same rows, and no second entry', async (t) => {
@@ -2667,18 +2749,18 @@ test('totals: a crash before the marks are deleted gives the same rows, and no s
 
   const before = await rows(collector.shared)
   t.is(Object.keys(before).length, 2, 'the totals are written')
-  t.is(await repl.run(collector.installs, 'ls dirty'), bucketName(TIME) + '/', 'the marks stay')
+  t.is(await repl.run(collector.installs, 'ls dirty/5m'), bucketName(TIME) + '/', 'the marks stay')
 
   await collector.summarize()
   t.alike(await rows(collector.shared), before)
   t.is(collector.shared.autobee.local.length, length + 1, 'no second entry')
-  t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)')
+  t.is(await repl.run(collector.installs, 'ls dirty/5m'), '(empty)')
 })
 
 test('totals: cat shows the running total of 5 minutes that are not over', async (t) => {
   const { collector, send } = await startTotals(t, 1)
   const now = Date.now()
-  const path = 'agg/1.0.0/darwin/worker/' + bucketName(now)
+  const path = 'agg/1.0.0/darwin/worker/5m/' + bucketName(now)
   const both = [collector.shared.bee, collector.installs]
   const run = (line) => repl.run(both, line, { total: (key) => collector.total(key) })
 
@@ -2703,13 +2785,15 @@ test('totals: rm removes them from the shared database', async (t) => {
 
   const both = [collector.shared.bee, collector.installs]
   const run = (line) => repl.run(both, line, { remove: (keys) => collector.remove(keys) })
-  t.is(await run('ls'), 'agg/\ncounted\ninst/\nsamples/', 'both databases as one')
-  t.ok((await run('cat agg/1.0.0/darwin/worker/' + bucketName(TIME))).includes('"installs": 1'))
+  t.ok((await run('ls')).startsWith('agg/\ncounted\n'), 'both databases as one')
+  t.ok((await run('cat agg/1.0.0/darwin/worker/5m/' + bucketName(TIME))).includes('"installs": 1'))
   t.ok((await run('ls inst')).endsWith('/'), 'the second database')
 
-  t.is(await run('rm -r agg'), 'removed 1 row')
+  // The total of the hour, and of the day if it is over
+  t.ok(/^removed [23] rows$/.test(await run('rm -r agg')))
   t.is(await total(collector), null)
-  t.is(await run('ls'), 'counted\ninst/\nsamples/')
+  t.is(await total(collector, TIME, HOUR), null)
+  t.absent((await run('ls')).includes('agg/'))
 })
 
 test('totals: a removed total comes back with the next sample', async (t) => {
@@ -2718,7 +2802,7 @@ test('totals: a removed total comes back with the next sample', async (t) => {
   await send(0, sample({ game: true }))
   await collector.summarize()
 
-  const path = 'agg/1.0.0/darwin/worker/' + bucketName(TIME)
+  const path = 'agg/1.0.0/darwin/worker/5m/' + bucketName(TIME)
   t.is(await repl.run(collector.shared.bee, 'rm ' + path, { remove }), 'removed 1 row')
   await collector.summarize()
   t.is(await total(collector), null, 'removed')
@@ -3877,7 +3961,7 @@ test('class: collects by default, as one more collector of the app', async (t) =
   await install.sample({ ...sample({ game: true }), n: 1 })
   t.ok(await within(saved), 'sample')
   t.is(main.connected, true)
-  t.is((await main.pending()).length, 1, 'the total waits for the count step')
+  t.is((await main.pending()).length, 3, 'the totals of 5 minutes, the hour and the day wait')
 
   await main.summarize()
   const totals = await rows(main)
@@ -3888,8 +3972,8 @@ test('class: collects by default, as one more collector of the app', async (t) =
   t.is((await main.install(IdEnc.encode(install.key))).latest.value.n, 1, 'by its id')
   t.is((await main.samples(install.key)).length, 1)
   t.ok(await main.installs.get(b4a.from(`inst/${IdEnc.encode(install.key)}/info`)), 'installs')
-  t.is(await main.total('agg/1.0.0/darwin/worker/' + bucketName(TIME)), null, 'none waits')
-  t.alike(await main.pending(), [], 'none waits in the list')
+  t.is(await main.total('agg/1.0.0/darwin/worker/5m/' + bucketName(TIME)), null, 'none waits')
+  t.alike(await pending5m(main), [], 'none waits in the list')
 
   await main.remove(Object.keys(totals).filter((key) => key.startsWith('agg/')))
   t.is(Object.keys(await rows(main)).filter((key) => key.startsWith('agg/')).length, 0, 'remove')
@@ -3982,8 +4066,9 @@ function sample(firewalled, opts) {
   }
 }
 
-async function total(collector, time = TIME) {
-  const path = 'agg/1.0.0/darwin/worker/' + bucketName(time)
+async function total(collector, time = TIME, length = 5 * MINUTE) {
+  const label = { [5 * MINUTE]: '5m', [HOUR]: '1h', [DAY]: '1d' }[length]
+  const path = `agg/1.0.0/darwin/worker/${label}/` + bucketName(time, length)
   const node = await collector.shared.bee.get(b4a.from(path))
   return node === null ? null : Shared.value(node.value)
 }
@@ -4024,8 +4109,17 @@ async function downloaded(collector, key) {
 }
 
 // Such as 2026-12-02T10:05
-function bucketName(time) {
-  return new Date(time - (time % (5 * MINUTE))).toISOString().slice(0, 16)
+function bucketName(time, length = 5 * MINUTE) {
+  return new Date(time - (time % length)).toISOString().slice(0, 16)
+}
+
+// The start of an hour that is over, and of its day. Not the last hour of the
+// day, so the hour is over before the day.
+function pastHour() {
+  let hour = Date.now() - 3 * HOUR
+  hour -= hour % HOUR
+  if (new Date(hour).getUTCHours() === 23) hour -= HOUR
+  return { hour, day: hour - (hour % DAY) }
 }
 
 async function createBee(t, rows) {
@@ -4197,12 +4291,21 @@ function connect(t, a, b) {
   )
 }
 
+// Without the totals of an hour and a day: whether they are over depends on
+// the time of the test. Tests of those totals read them by their key.
 async function rows({ bee }) {
   const all = {}
   for await (const { key, value } of bee.createReadStream()) {
-    all[b4a.toString(key)] = JSON.parse(b4a.toString(value))
+    const path = b4a.toString(key)
+    if (!/\/1[hd]\//.test(path)) all[path] = JSON.parse(b4a.toString(value))
   }
   return all
+}
+
+// The totals of 5 minutes that wait: whether the day is over depends on the
+// time of the test
+async function pending5m(collector) {
+  return (await collector.pending()).filter(({ key }) => key.includes('/5m/'))
 }
 
 function waitForRows(shared, expected) {

@@ -2,7 +2,7 @@
 
 > Collects opt-in metrics from Pear app installs
 
-A terminal app on [Bare] for the developer of a Pear app. Installs of the app send their metrics with [pear-metrics]. The collector reads these metrics, counts totals per 5 minutes and writes the totals to a shared, encrypted database. Dashboards, such as [pear-dashboard], read the totals from that database.
+A terminal app on [Bare] for the developer of a Pear app. Installs of the app send their metrics with [pear-metrics]. The collector reads these metrics, counts totals per 5 minutes, per hour and per day, and writes the totals to a shared, encrypted database. Dashboards, such as [pear-dashboard], read the totals from that database.
 
 This package is in early development.
 
@@ -233,12 +233,16 @@ The commands show two databases as one. The totals under `agg/` are in the share
 
 ### Read the totals
 
-The collector counts totals per period of 5 minutes, in UTC. The name of a period is its start time:
+The collector counts totals per period, in UTC: per 5 minutes (`5m`), per hour (`1h`) and per day (`1d`). The name of a period is its start time:
 
 ```
 > ls agg/1.0.0/darwin/worker/
+1d/
+1h/
+5m/
+> ls agg/1.0.0/darwin/worker/5m/
 2026-12-02T10:00
-> cat agg/1.0.0/darwin/worker/2026-12-02T10:00
+> cat agg/1.0.0/darwin/worker/5m/2026-12-02T10:00
 {
   "installs": 2,
   "samples": 9,
@@ -252,7 +256,7 @@ The collector counts totals per period of 5 minutes, in UTC. The name of a perio
 }
 ```
 
-The path is `agg/<version>/<platform>/<process>/<period>`. The collector writes a total 1 to 2 minutes after the end of its period. `samples` is the number of samples in the total, and `installs` is the number of installs that sent them.
+The path is `agg/<version>/<platform>/<process>/<length>/<period>`. The collector writes a total 1 to 2 minutes after the end of its period. The total of an hour or a day is counted from the samples, like the total of 5 minutes: it is not the sum of the shorter totals. Thus `installs` in the total of a day counts each install one time. `samples` is the number of samples in the total, and `installs` is the number of installs that sent them.
 
 Each metric has a type (see `lib/metrics.js`):
 
@@ -267,7 +271,7 @@ A sample has the p50 and the p99 of its event loop lag. For each install, the co
 
 An install counts one time in a total. Do not add up the installs of more than one path. One install can be in more than one path, for example after an update.
 
-`cat agg/<group>/<period>` also shows a total that the collector did not write yet. The collector counts it from the sample rows at that time. `ls` lists only the totals that the collector wrote.
+`cat agg/<group>/<length>/<period>` also shows a total that the collector did not write yet. The collector counts it from the sample rows at that time. `ls` lists only the totals that the collector wrote.
 
 ### Try it locally
 
@@ -340,14 +344,14 @@ The collector writes to three places: the local database, the shared database an
 | `collector.json`                             | The storage directory | At `--init`                                                       | Never                                                                                     |
 | `inst/<log key>/info`                        | The local database    | When the collector accepts a log                                  | With `rm`                                                                                 |
 | `inst/<log key>/latest`                      | The local database    | For each sample that the collector reads                          | With `rm`                                                                                 |
-| `samples/<period>/<group>/<log key>/<entry>` | The local database    | For each sample that counts                                       | At the count, after its period is more than 24 hours old                                  |
-| `dirty/<period>/<group>`                     | The local database    | With each sample row                                              | At the first count after the period is over                                               |
+| `samples/<period>/<group>/<log key>/<entry>` | The local database    | For each sample that counts                                       | At the count, after its day is more than 24 hours over                                    |
+| `dirty/<length>/<period>/<group>`            | The local database    | With each sample row, one for each length                         | At the first count after the period is over                                               |
 | `counted`                                    | The local database    | At each count, one time each minute                               | Never                                                                                     |
-| `agg/<group>/<period>`                       | The shared database   | At the first count that is 1 minute or more after the period ends | With `rm`                                                                                 |
+| `agg/<group>/<length>/<period>`              | The shared database   | At the first count that is 1 minute or more after the period ends | With `rm`                                                                                 |
 | `writer/<key>`                               | The shared database   | When a writer adds a collector                                    | Never                                                                                     |
 | Entries of install logs                      | `app-storage/`        | When the collector reads them                                     | After the retention, but not the first entry and the newest entry that the collector read |
 
-A group is `<version>/<platform>/<process>`. For example, a sample from 10:03 UTC is in the period `10:00`. The period ends at 10:05. The collector writes the total at its first count at or after 10:06, thus between 10:06 and 10:07.
+A group is `<version>/<platform>/<process>`, and a length is `5m`, `1h` or `1d`. For example, a sample from 10:03 UTC is in the period `5m/2026-12-02T10:00`. The period ends at 10:05. The collector writes the total at its first count at or after 10:06, thus between 10:06 and 10:07. The sample is also in `1h/2026-12-02T10:00`, written between 11:01 and 11:02, and in `1d/2026-12-02T00:00`, written between 00:01 and 00:02 the next day.
 
 [docs/totals.md](docs/totals.md) explains each row and when it changes.
 
