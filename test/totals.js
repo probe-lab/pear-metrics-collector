@@ -1,6 +1,9 @@
 const test = require('brittle')
 const tmp = require('test-tmp')
 const b4a = require('b4a')
+const fs = require('bare-fs')
+const path = require('bare-path')
+const crypto = require('hypercore-crypto')
 const IdEnc = require('hypercore-id-encoding')
 const Corestore = require('corestore')
 const repl = require('../lib/repl')
@@ -248,11 +251,9 @@ test('totals: goes on with rows from another version of the collector', async (t
 
   const path = `${bucketName(TIME)}/1.0.0/darwin/worker`
   const old = { dht: { game: { firewalled: true, gone: 5 } }, removed: { x: 1 } }
-  const batch = collector.installs.write()
-  for (const n of ['0000000001', '0000000002']) {
-    batch.tryPut(b4a.from(`samples/${path}/aaa/${n}`), b4a.from(JSON.stringify(old)))
-  }
-  await batch.flush()
+  await collector._local.write((batch) => {
+    for (const n of ['0000000001', '0000000002']) batch.put(`samples/${path}/aaa/${n}`, old)
+  })
   await collector.summarize()
 
   t.alike(await total(collector), {
@@ -462,13 +463,13 @@ test('totals: a count step with more than 250 totals writes them in several entr
   const { length } = collector.shared.autobee.local
 
   // As 251 samples of different versions leave them
-  const batch = collector.installs.write()
-  for (let i = 0; i < 251; i++) {
-    const path = `${bucketName(TIME)}/1.0.${i}/darwin/worker`
-    batch.tryPut(b4a.from(`samples/${path}/aaa/0000000001`), b4a.from('{}'))
-    batch.tryPut(b4a.from(`dirty/5m/${path}`), b4a.from('true'))
-  }
-  await batch.flush()
+  await collector._local.write((batch) => {
+    for (let i = 0; i < 251; i++) {
+      const path = `${bucketName(TIME)}/1.0.${i}/darwin/worker`
+      batch.put(`samples/${path}/aaa/0000000001`, {})
+      batch.put(`dirty/5m/${path}`, true)
+    }
+  })
   await collector.summarize()
 
   t.is(Object.keys(await rows(collector.shared)).length, 251, 'all totals')
@@ -652,6 +653,53 @@ test('totals: the sample rows are deleted 24 hours after their day, the totals s
   t.is((await total(collector, TIME, DAY)).installs, 1)
 })
 
+test('totals: the deleted sample rows free their disk space', async (t) => {
+  const dir = await tmp(t)
+  const store = new Corestore(dir)
+  t.teardown(() => store.close())
+  const collector = await startCollector(t, await createNetwork(t), { store })
+  const end = TIME - (TIME % DAY) + DAY
+  const flush = () => Promise.all([store.storage.rocks.flush(), store.storage.db.flush()])
+
+  // As the samples of a day leave them
+  await collector._local.write((batch) => {
+    for (let i = 0; i < 5000; i++) {
+      const id = String(i).padStart(10, '0')
+      const value = { data: b4a.toString(crypto.randomBytes(150), 'hex') }
+      batch.put(`samples/${bucketName(TIME)}/1.0.0/darwin/worker/${id}/0000000001`, value)
+    }
+  })
+  await flush()
+  const before = await size(path.join(dir, 'db'))
+
+  await collector.summarize(end + DAY)
+  t.is(await repl.run(collector.installs, 'ls samples'), '(empty)', 'the rows are gone')
+
+  await flush()
+  const after = await size(path.join(dir, 'db'))
+  t.comment(`db/ ${before} B before, ${after} B after`)
+  t.ok(after < before - 1_000_000, 'and their disk space')
+})
+
+test('totals: a count step without old sample rows writes only its time', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  await send(0, sample({ game: true }))
+  await collector.summarize()
+
+  const local = collector._local
+  const { write } = local
+  let writes = 0
+  local.write = (fill) => {
+    writes++
+    return write.call(local, fill)
+  }
+  await collector.summarize()
+  local.write = write
+
+  t.is(writes, 1)
+  t.not(await repl.run(collector.installs, 'ls samples'), '(empty)', 'the sample rows stay')
+})
+
 test('totals: are in the shared database, and nothing else is', async (t) => {
   const { collector, send } = await startTotals(t, 2)
   await send(0, sample({ game: true }))
@@ -681,9 +729,9 @@ test('totals: a total that is counted again stays the same', async (t) => {
   const { length } = collector.shared.autobee.local
 
   // As after a crash between the total and the mark that it is counted
-  const batch = collector.installs.write()
-  batch.tryPut(b4a.from(`dirty/5m/${bucketName(TIME)}/1.0.0/darwin/worker`), b4a.from('true'))
-  await batch.flush()
+  await collector._local.write((batch) =>
+    batch.put(`dirty/5m/${bucketName(TIME)}/1.0.0/darwin/worker`, true)
+  )
   await collector.summarize(FINAL)
 
   t.is(Object.keys(before).length, 1)
@@ -702,9 +750,9 @@ test('totals: a restart before the mark is deleted gives the same row', async (t
   const { length } = first.collector.shared.autobee.local
 
   // The total is written, and the mark is still there
-  const batch = first.collector.installs.write()
-  batch.tryPut(b4a.from(`dirty/5m/${bucketName(TIME)}/1.0.0/darwin/worker`), b4a.from('true'))
-  await batch.flush()
+  await first.collector._local.write((batch) =>
+    batch.put(`dirty/5m/${bucketName(TIME)}/1.0.0/darwin/worker`, true)
+  )
   await first.collector.close()
 
   const second = await startCollector(t, first.net, { store })
@@ -722,16 +770,17 @@ test('totals: a crash before the marks are deleted gives the same rows, and no s
   await send(0, sample({ game: true }))
   await send(0, sample({ game: true }, { version: '1.0.1' }))
 
-  // The write to the private database that deletes the marks fails one
+  // The write to the local database that deletes the marks fails one
   // time. The write before it saves the time of the count step.
-  const { write } = collector.installs
+  const { db } = collector._local
+  const { write } = db
   let writes = 0
-  collector.installs.write = () =>
+  db.write = () =>
     ++writes === 1
-      ? write.call(collector.installs)
-      : { tryDelete() {}, flush: () => Promise.reject(new Error('crash')) }
+      ? write.call(db)
+      : { tryDelete() {}, flush: () => Promise.reject(new Error('crash')), destroy() {} }
   await t.exception(collector.summarize(FINAL), /crash/)
-  collector.installs.write = write
+  db.write = write
 
   const before = await rows(collector.shared)
   t.is(Object.keys(before).length, 2, 'the totals are written')
@@ -849,3 +898,12 @@ test('totals: counted on a timer', async (t) => {
 
   t.ok(await waitUntil(async () => (await total(collector)) !== null))
 })
+
+// The size of the files in a directory, in bytes
+async function size(dir) {
+  let bytes = 0
+  for (const name of await fs.promises.readdir(dir)) {
+    bytes += (await fs.promises.stat(path.join(dir, name))).size
+  }
+  return bytes
+}

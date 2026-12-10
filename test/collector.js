@@ -2,6 +2,7 @@ const test = require('brittle')
 const b4a = require('b4a')
 const IdEnc = require('hypercore-id-encoding')
 const repl = require('../lib/repl')
+const rows = require('../lib/rows')
 const {
   startTotals,
   sample,
@@ -9,6 +10,7 @@ const {
   createNetwork,
   startCollector,
   createInstall,
+  createBee,
   waitUntil,
   waitFor
 } = require('./helpers')
@@ -51,4 +53,36 @@ test('update: says when a total changed, and bee has the totals', async (t) => {
   t.ok(await waitUntil(() => updates > 0))
   t.is(collector.bee, collector.shared.bee)
   t.is((await total(collector)).installs, 1)
+})
+
+test('installs: reads as a Hyperbee with the same rows', async (t) => {
+  const collector = await startCollector(t, await createNetwork(t))
+  const saved = { 'inst/a/info': { accepted: 1 }, 'inst/a/latest': { index: 2 }, 'inst/b/info': {} }
+  await collector._local.write((batch) => {
+    for (const [key, value] of Object.entries(saved)) batch.put(key, value)
+  })
+  const bee = await createBee(t, saved)
+
+  // The reads of a reader. Only the key and the value: a Hyperbee gives more.
+  async function readAll(db) {
+    const entry = (node) => node && { key: node.key, value: node.value }
+    const list = async (range) => {
+      const nodes = []
+      for await (const node of db.createReadStream(range)) nodes.push(entry(node))
+      return nodes
+    }
+    return {
+      createReadStream: await list(rows.under(rows.INSTALLS)),
+      'createReadStream of an empty range': await list(rows.under('inst/c/')),
+      get: entry(await db.get(b4a.from('inst/a/latest'))),
+      'get without a row': await db.get(b4a.from('inst/c/info')),
+      peek: entry(await db.peek(rows.under('inst/b/'))),
+      'peek without a row': await db.peek(rows.under('inst/c/'))
+    }
+  }
+
+  const expected = await readAll(bee)
+  const read = await readAll(collector.installs)
+  t.is(read.createReadStream.length, 3)
+  for (const name of Object.keys(expected)) t.alike(read[name], expected[name], name)
 })

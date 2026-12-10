@@ -147,6 +147,8 @@ The storage directory holds:
 | `app-storage/`           | The install logs, the local database and the copy of the shared database |
 | `pear-runtime/corestore` | The data of the updater                                                  |
 
+The local database is in the RocksDB of the store in `app-storage/`, next to the install logs. It is not a Hyperbee. RocksDB removes a deleted row from the disk at a compaction.
+
 ### Add a collector
 
 You can run more than one collector for one app. An install connects to three collectors at most, so a collector does not get each install directly. The collectors copy the logs from each other.
@@ -347,7 +349,7 @@ await collector.ready()
 | `connected`, and the events `connect` and `disconnect`       | Yes                 | Yes     |
 | The event `update`: the totals changed                       | Yes                 | Yes     |
 | `writable`: it can write totals                              | Always `false`      | Yes     |
-| `installs`: the local database, as a Hyperbee                | `null`              | Yes     |
+| `installs`: the local database, read-only                    | `null`              | Yes     |
 | `install(key)`, `samples(key, opts)`                         | The promise rejects | Yes     |
 | `remove(keys)`, `total(key)`, `pending(opts)`, `summarize()` | The promise rejects | Yes     |
 | The events `accept`, `reject`, `sample` and `skip`           | No                  | Yes     |

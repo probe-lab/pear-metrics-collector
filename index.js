@@ -88,8 +88,9 @@ module.exports = class Collector extends ReadyResource {
   }
 
   /**
-   * The rows that a collector keeps about each install, as a Hyperbee. They
-   * stay on this machine. Null with `readOnly`.
+   * The rows that a collector keeps about each install, read-only, with
+   * `get`, `peek` and `createReadStream` as a Hyperbee has them. They stay on
+   * this machine. Null with `readOnly`.
    */
   get installs() {
     return this.readOnly ? null : this._part.installs
