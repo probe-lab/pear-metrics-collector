@@ -3,7 +3,6 @@
 // collectors on the DHT topic of the app. One sample every 5 seconds.
 // Usage: bare scripts/dev-install.js <app token> [bootstrap] [--direct]
 // Without bootstrap nodes it uses the public DHT.
-const crypto = require('hypercore-crypto')
 const BlindPeering = require('blind-peering')
 const Corestore = require('corestore')
 const Hyperswarm = require('hyperswarm')
@@ -29,7 +28,7 @@ async function main() {
     Bare.exit(1)
   }
 
-  const { referrer, appSecret, collectorPublicKey, blindPeers } = Token.decode(token)
+  const { referrer, collectorPublicKey, blindPeers } = Token.decode(token)
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pear-metrics-install-'))
   const store = new Corestore(dir)
@@ -42,8 +41,7 @@ async function main() {
   })
 
   const append = (value) => log.append(entry.seal(value, log.key, collectorPublicKey))
-  const proof = entry.createProof(crypto.keyPair(appSecret), referrer, log.key)
-  await append({ type: 'join', proof })
+  await append({ type: 'join' })
   blind.addCoreBackground(log, { target: referrer, referrer }) // as pear-metrics does it
 
   console.log(`Install log: ${IdEnc.encode(log.key)}`)

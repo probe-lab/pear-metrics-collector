@@ -4,7 +4,7 @@
 
 A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. The collectors of the app's developer are the only writers of the app's metrics database. The install side is [pear-metrics].
 
-This package is in early development. It announces itself on a DHT topic of the app, so installs can connect to it. If the app token has blind peers, it also finds installs there. If the app has more collectors, it connects to them on the topic and copies the install logs that it misses. It checks that they joined with the app secret, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database and puts that database on the blind peers, if there are any. All collectors of the app write to the same database. There is no command yet that reads it on another machine. It is built on the [hello-pear-bare] template:
+This package is in early development. It announces itself on a DHT topic of the app, so installs can connect to it. If the app token has blind peers, it also finds installs there. If the app has more collectors, it connects to them on the topic and copies the install logs that it misses. It checks that each log starts with a join entry, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database and puts that database on the blind peers, if there are any. All collectors of the app write to the same database. There is no command yet that reads it on another machine. It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -157,7 +157,7 @@ A row depends only on the install's log, so a sample that is read twice makes th
 
 ### Old samples
 
-A collector does not read the samples that a log had before the collector saw it. From a new log it downloads two entries: the first one, which shows that the install joined with the app secret, and the newest one. The newest sample is the start value of the counters. The collector saves it as `inst/<log key>/latest` and does not count it, so it prints `accepted` and no `sample` line. It counts from the next sample. For a counter, that is the difference to the start value. A log with no sample has no start value, and its first sample counts with its full counters. The same applies when the newest entry is not a valid sample: the next sample counts with its full counters.
+A collector does not read the samples that a log had before the collector saw it. From a new log it downloads two entries: the first one, which is the join entry, and the newest one. The newest sample is the start value of the counters. The collector saves it as `inst/<log key>/latest` and does not count it, so it prints `accepted` and no `sample` line. It counts from the next sample. For a counter, that is the difference to the start value. A log with no sample has no start value, and its first sample counts with its full counters. The same applies when the newest entry is not a valid sample: the next sample counts with its full counters.
 
 This is the same for a log from an install, from a blind peer and from another collector. The totals of a new collector start with the 5 minutes of its start. The totals of the time before are in the shared database, if a collector was online at that time. Samples that no collector read at their time are in no total.
 

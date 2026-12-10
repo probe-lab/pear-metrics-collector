@@ -70,7 +70,7 @@ test('saves the newest sample of an install that sent before it started, and rea
   t.alike(seen, [{ type: 'sample', firewalled: true }], 'the sample from before is not read')
 })
 
-test('rejects an install without a valid proof, and reads no further', async (t) => {
+test('rejects an install without a valid join entry, and reads no further', async (t) => {
   const net = await createNetwork(t)
   const store = new Corestore(await tmp(t))
   t.teardown(() => store.close())
@@ -79,7 +79,7 @@ test('rejects an install without a valid proof, and reads no further', async (t)
   await member.join()
 
   const cases = [
-    ['wrong secret', (install) => install.join(crypto.randomBytes(32))],
+    ['sample as the first entry', (install) => install.sample({ firewalled: false })],
     ['unreadable first entry', (install) => install.core.append(b4a.from('null'))],
     ['join entry of another log', async (install) => install.core.append(await member.core.get(0))]
   ]
@@ -953,13 +953,13 @@ test('direct: reads the samples of an install that connects to it, with no blind
   t.alike(key, install.key, 'a sample from after the connect')
 })
 
-test('direct: rejects an install without a valid proof, and reads no further', async (t) => {
+test('direct: rejects an install without a valid join entry, and reads no further', async (t) => {
   const net = await createNetwork(t, { direct: true })
   const store = new Corestore(await tmp(t))
   t.teardown(() => store.close())
   const collector = await startCollector(t, net, { store })
   const install = await createInstall(t, net)
-  await install.join(crypto.randomBytes(32))
+  await install.sample({ firewalled: false }) // the first entry is not a join entry
   await install.sample({ firewalled: true })
 
   const rejected = waitFor(collector, 'reject', (key) => b4a.equals(key, install.key))
@@ -1552,7 +1552,7 @@ test('collectors: two do not send a notice back and forth', async (t) => {
 
 test('collectors: a list of 2,500 logs goes in three parts', { timeout: 2 * MINUTE }, async (t) => {
   const net = await createNetwork(t, { direct: true })
-  const { referrer, appSecret, collectorPublicKey } = net.fields
+  const { referrer, collectorPublicKey } = net.fields
   const first = await startCollector(t, net)
   let accepts = 0
   first.on('accept', () => accepts++)
@@ -1564,8 +1564,7 @@ test('collectors: a list of 2,500 logs goes in three parts', { timeout: 2 * MINU
   for (let i = 0; i < 2500; i++) {
     const core = store.get({ name: 'metrics-' + i })
     await core.ready()
-    const proof = entry.createProof(crypto.keyPair(appSecret), referrer, core.key)
-    await core.append(entry.seal({ type: 'join', proof }, core.key, collectorPublicKey))
+    await core.append(entry.seal({ type: 'join' }, core.key, collectorPublicKey))
     logs.push({ key: core.key, length: 1 })
   }
   const wakeup = new Wakeup()
@@ -1592,13 +1591,14 @@ test('collectors: a list of 2,500 logs goes in three parts', { timeout: 2 * MINU
   t.is(second._wakeup.stats.wireAnnounce.rx, 3, 'the list came in three parts')
 })
 
-test('collectors: a log that fails the join proof is not named to other collectors', async (t) => {
+test('collectors: a log without a valid join entry is not named to other collectors', async (t) => {
   const net = await createNetwork(t, { direct: true })
   const first = await startCollector(t, net)
   const second = await startCollector(t, net)
 
-  const bad = await createInstall(t, net)
-  await bad.join(crypto.randomBytes(32))
+  // Its join entry is sealed for the key of another collector
+  const bad = await createInstall(t, net, crypto.encryptionKeyPair().publicKey)
+  await bad.join()
   const rejected = waitFor(first, 'reject', (key) => b4a.equals(key, bad.key))
   await bad.connect([first])
   await rejected
@@ -4008,7 +4008,6 @@ async function createNetwork(t, { sealed = true, direct = false } = {}) {
   const collectorKeyPair = crypto.encryptionKeyPair()
   const fields = {
     referrer: crypto.keyPair().publicKey,
-    appSecret: crypto.randomBytes(32),
     collectorPublicKey: sealed ? collectorKeyPair.publicKey : null,
     blindPeers: direct ? [] : [blindPeer.publicKey]
   }
@@ -4135,7 +4134,7 @@ async function startCollector(
 // An install as pear-metrics will write it, sent by hand: to the blind peer
 // with send(), to the collectors on the topic with connect()
 async function createInstall(t, net, collectorPublicKey = net.fields.collectorPublicKey) {
-  const { referrer, appSecret, blindPeers } = net.fields
+  const { referrer, blindPeers } = net.fields
   const store = new Corestore(await tmp(t))
   const core = store.get({ name: 'metrics' })
   await core.ready()
@@ -4175,9 +4174,8 @@ async function createInstall(t, net, collectorPublicKey = net.fields.collectorPu
     offered,
     seal,
     close,
-    join(secret = appSecret) {
-      const proof = entry.createProof(crypto.keyPair(secret), referrer, core.key)
-      return core.append(seal({ type: 'join', proof }))
+    join() {
+      return core.append(seal({ type: 'join' }))
     },
     sample(value) {
       return core.append(seal({ type: 'sample', ...value }))
@@ -4204,7 +4202,7 @@ async function createInstall(t, net, collectorPublicKey = net.fields.collectorPu
 
 // Many joined installs that share one store and one connection to the blind peer
 async function createInstalls(t, net, count) {
-  const { referrer, appSecret, collectorPublicKey, blindPeers } = net.fields
+  const { referrer, collectorPublicKey, blindPeers } = net.fields
   const store = new Corestore(await tmp(t))
   const dht = new DHT({ bootstrap: net.bootstrap })
   const blind = new BlindPeering(dht, store, { blindPeers: blindPeers.map((key) => ({ key })) })
@@ -4221,8 +4219,7 @@ async function createInstalls(t, net, count) {
     await core.ready()
 
     const seal = (value) => entry.seal(value, core.key, collectorPublicKey)
-    const proof = entry.createProof(crypto.keyPair(appSecret), referrer, core.key)
-    await core.append(seal({ type: 'join', proof }))
+    await core.append(seal({ type: 'join' }))
 
     installs.push({
       key: core.key,
