@@ -473,9 +473,7 @@ test('away: after 2 hours, takes the newest entry of a saved install and reads n
   const saved = await first.collector.install(install.key)
 
   // The last count step was 2 hours ago
-  const batch = first.collector.installs.write()
-  batch.tryPut(b4a.from('counted'), b4a.from(JSON.stringify(Date.now() - 2 * HOUR)))
-  await batch.flush()
+  await first.collector._local.write((batch) => batch.put('counted', Date.now() - 2 * HOUR))
   await first.collector.close()
 
   // While the collector is down

@@ -4,7 +4,6 @@ const b4a = require('b4a')
 const crypto = require('hypercore-crypto')
 const Corestore = require('corestore')
 const DHT = require('hyperdht')
-const Hyperbee = require('hyperbee2')
 const Hyperswarm = require('hyperswarm')
 const Wakeup = require('protomux-wakeup')
 const PearMetrics = require('pear-metrics')
@@ -179,7 +178,7 @@ test('direct: reads the samples of a pear-metrics install, with no blind peer', 
   )
 })
 
-test('direct: a peer without the key of the private database cannot download it', async (t) => {
+test('direct: a peer with the key of one install log gets that log, and no other core', async (t) => {
   const net = await createNetwork(t, { direct: true })
   const collector = await startCollector(t, net)
   const install = await createInstall(t, net)
@@ -191,9 +190,6 @@ test('direct: a peer without the key of the private database cannot download it'
   await install.sample({ n: 1 })
   await saved
 
-  const database = collector.installs.core
-  t.ok(database.length > 0, 'the private database has rows')
-
   // A peer with the metrics token and the key of one install log
   const store = new Corestore(await tmp(t))
   const swarm = new Hyperswarm({ bootstrap: net.bootstrap })
@@ -201,8 +197,10 @@ test('direct: a peer without the key of the private database cannot download it'
   wakeup.session(net.fields.referrer, {
     onpeeractive: (peer, session) => session.announce(peer, [{ key: install.key, length: 0 }])
   })
+  const offered = []
   swarm.on('connection', (connection) => {
     store.replicate(connection)
+    connection.userData.pair({ protocol: 'hypercore/alpha' }, (id) => offered.push(id))
     wakeup.addStream(connection)
   })
   t.teardown(async () => {
@@ -210,25 +208,14 @@ test('direct: a peer without the key of the private database cannot download it'
     await store.close()
   })
 
-  // By name: the names of the collector make other keys in another store
-  const guess = new Hyperbee(store.namespace('installs'))
-  await guess.ready()
-  t.unlike(guess.core.key, database.key, 'the same name gives another key')
-
-  // By discovery key, with a wrong key, as the test of hypercore does it
-  const fake = store.get({ key: crypto.randomBytes(32) })
-  await fake.ready()
-  fake.core.discoveryKey = database.discoveryKey
-
   // The store asks for its open cores when it connects
+  const log = store.get({ key: install.key })
+  await log.ready()
   swarm.join(topic(net.fields.referrer), { server: false, client: true })
   await swarm.flush()
 
-  const log = store.get({ key: install.key })
   t.alike(await log.get(1), await install.core.get(1), 'it gets the log that it names')
-  t.is(guess.core.peers.length, 0, 'not the core with the guessed name')
-  t.is(fake.peers.length, 0, 'not the private database')
-  t.is(database.peers.length, 0, 'the collector sends the private database to no peer')
+  t.is(offered.length, 0, 'no other core is offered to it')
 })
 
 test('direct: an install that names its log gets a channel for that log only', async (t) => {
@@ -299,7 +286,6 @@ test('direct: an install and a reader work with one collector at the same time',
 
 test('direct: a reader gets the cores of the shared database, and no other core', async (t) => {
   const { net, collector, install, token } = await startDirectTotalsWithToken(t)
-  const database = collector.installs.core
 
   // More entries than a reader applies one by one when it has the views
   for (let i = 0; i < 640; i++) await collector.shared.write({ put: { ['agg/' + i]: row(i) } })
@@ -333,7 +319,6 @@ test('direct: a reader gets the cores of the shared database, and no other core'
   t.ok(reader.autobee.stats.fastForwards > 0, 'from the views, not entry by entry')
   t.is(offered.length, 0, 'no other core is offered to it')
   t.is(log.peers.length, 0, 'not the install log that it asks for')
-  t.is(database.peers.length, 0, 'the collector sends the private database to no peer')
 })
 
 test('direct: after close, the collector is not on the topic and takes no connection', async (t) => {

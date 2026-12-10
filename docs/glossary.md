@@ -175,7 +175,7 @@ The time after the end of a period in which a late sample still counts in its to
 _Avoid_: late window, lateness, allowed delay
 
 **Local database**:
-The database of one collector with the rows about each install. It stays on the machine of the collector.
+The database of one collector with the rows about each install. It stays on the machine of the collector. It is in the RocksDB of the Corestore, next to the cores, and is not a Hyperbee.
 _Avoid_: private database, installs database, cache
 
 **Shared database**:
@@ -266,7 +266,7 @@ The module that joins topics on the DHT and opens connections to peers.
 A signed append-only log. An install log is a Hypercore.
 
 **Hyperbee**:
-A key-value database on a Hypercore. The local database is a Hyperbee.
+A key-value database on a Hypercore.
 
 **Autobee**:
 A Hyperbee with more than one writer. The shared database is an Autobee.
