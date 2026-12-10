@@ -2383,6 +2383,19 @@ test('totals: a total of an hour or a day is written one minute after it is over
   t.is(await repl.run(collector.installs, 'ls dirty'), '(empty)')
 })
 
+test('totals: pending leaves out the periods that run of other lengths', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const now = Date.now()
+  const key = (length, label) => `agg/1.0.0/darwin/worker/${label}/` + bucketName(now, length)
+
+  await send(0, sample({ game: true }, { time: now }))
+  const keys = async (opts) => (await collector.pending(opts)).map(({ key }) => key)
+
+  t.alike(await keys(), [key(DAY, '1d'), key(HOUR, '1h'), key(5 * MINUTE, '5m')])
+  t.alike(await keys({ running: ['5m', '1h'] }), [key(HOUR, '1h'), key(5 * MINUTE, '5m')])
+  t.alike(await keys({ running: [] }), [])
+})
+
 test('totals: cat shows the running total of a day', async (t) => {
   const { collector, send } = await startTotals(t, 1)
   const now = Date.now()

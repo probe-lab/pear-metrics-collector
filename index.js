@@ -128,8 +128,8 @@ module.exports = class Collector extends ReadyResource {
   }
 
   /** Each total that waits for the count step. Not with `readOnly`. */
-  pending() {
-    return this.readOnly ? refuse() : this._part.pending()
+  pending(opts) {
+    return this.readOnly ? refuse() : this._part.pending(opts)
   }
 
   /** Counts the totals now. Not with `readOnly`. */

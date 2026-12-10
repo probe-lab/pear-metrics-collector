@@ -314,22 +314,22 @@ await collector.ready()
 | `recheck`            | Collect   | 60,000 ms                | The time between two checks for an entry that is gone                    |
 | `backoff`            | Read-only | 1, 2, 5, 15, 30 and 60 s | The times before each next try to connect, in ms. The last time repeats. |
 
-| Member                                                   | Read-only           | Collect |
-| -------------------------------------------------------- | ------------------- | ------- |
-| `bee`: the totals, as a Hyperbee                         | Yes                 | Yes     |
-| `connected`, and the events `connect` and `disconnect`   | Yes                 | Yes     |
-| The event `update`: the totals changed                   | Yes                 | Yes     |
-| `writable`: it can write totals                          | Always `false`      | Yes     |
-| `installs`: the local database, as a Hyperbee            | `null`              | Yes     |
-| `install(key)`, `samples(key, opts)`                     | The promise rejects | Yes     |
-| `remove(keys)`, `total(key)`, `pending()`, `summarize()` | The promise rejects | Yes     |
-| The events `accept`, `reject`, `sample` and `skip`       | No                  | Yes     |
+| Member                                                       | Read-only           | Collect |
+| ------------------------------------------------------------ | ------------------- | ------- |
+| `bee`: the totals, as a Hyperbee                             | Yes                 | Yes     |
+| `connected`, and the events `connect` and `disconnect`       | Yes                 | Yes     |
+| The event `update`: the totals changed                       | Yes                 | Yes     |
+| `writable`: it can write totals                              | Always `false`      | Yes     |
+| `installs`: the local database, as a Hyperbee                | `null`              | Yes     |
+| `install(key)`, `samples(key, opts)`                         | The promise rejects | Yes     |
+| `remove(keys)`, `total(key)`, `pending(opts)`, `summarize()` | The promise rejects | Yes     |
+| The events `accept`, `reject`, `sample` and `skip`           | No                  | Yes     |
 
 A read-only collector joins no topic and announces nothing. It connects to the blind peers of the read token and to the collectors that are online. It keeps its own copy of the totals. To change the mode, close the collector and make a new one.
 
 `samples(key, { from, to, wait })` gives the samples of one install in a time range, oldest first, from its log. The collector has the entries that it read since it first saw the log. With `wait`, a time in ms, it also asks the connected peers for the entries that it does not have. `key` is the log key of the install, as a buffer or as the text in the rows `inst/<log key>/`.
 
-`pending()` gives each total that waits for the count step, as `{ key, value }`, counted from the sample rows. `key` is the key of the row in the shared database. A collector that is not a writer yet keeps these totals until a writer adds it, so a dashboard can show them before then. They have only the samples that this collector read.
+`pending()` gives each total that waits for the count step, as `{ key, value }`, counted from the sample rows. `key` is the key of the row in the shared database. A collector that is not a writer yet keeps these totals until a writer adds it, so a dashboard can show them before then. They have only the samples that this collector read. `pending({ running })` lists only the periods that run of the lengths in `running`, such as `['5m', '1h']`. The total of the day that runs is the slowest to count: it reads all sample rows of the day.
 
 `Collector.readToken(store, token)` makes the shared database of a new app in the store of its first collector, and returns the read token. `--init` uses it.
 
