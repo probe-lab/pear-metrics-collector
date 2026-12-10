@@ -1678,12 +1678,20 @@ test('writers: a collector that is not a writer yet keeps its totals for later',
   t.absent(second.shared.autobee.writable, 'no writer is online to add it')
   t.is(await total(second), null, 'no total')
   t.is(await repl.run(second.installs, 'ls dirty'), bucketName(TIME) + '/', 'the mark stays')
+  const pending = await second.pending()
+  t.alike(
+    pending.map(({ key }) => key),
+    ['agg/1.0.0/darwin/worker/' + bucketName(TIME)],
+    'the total waits'
+  )
+  t.is(pending[0].value.installs, 1, 'and is counted from the sample rows')
 
   const first = await startCollector(t, net, { store })
   t.ok(await waitUntil(() => second.shared.autobee.writable), 'the first adds it')
   await second.summarize()
   t.is((await total(second)).installs, 1, 'the total of the time before')
   t.is(await repl.run(second.installs, 'ls dirty'), '(empty)')
+  t.alike(await second.pending(), [], 'no total waits')
   t.ok(await waitForRows(first.shared, await rows(second.shared)), 'the first has the total')
 })
 
@@ -3837,6 +3845,7 @@ test('class: read-only, does not collect', async (t) => {
   await t.exception(main.samples(key), /read-only/)
   await t.exception(main.remove(['agg/a']), /read-only/)
   await t.exception(main.total('agg/a'), /read-only/)
+  await t.exception(main.pending(), /read-only/)
   await t.exception(main.summarize(), /read-only/)
 })
 
@@ -3868,6 +3877,7 @@ test('class: collects by default, as one more collector of the app', async (t) =
   await install.sample({ ...sample({ game: true }), n: 1 })
   t.ok(await within(saved), 'sample')
   t.is(main.connected, true)
+  t.is((await main.pending()).length, 1, 'the total waits for the count step')
 
   await main.summarize()
   const totals = await rows(main)
@@ -3879,6 +3889,7 @@ test('class: collects by default, as one more collector of the app', async (t) =
   t.is((await main.samples(install.key)).length, 1)
   t.ok(await main.installs.get(b4a.from(`inst/${IdEnc.encode(install.key)}/info`)), 'installs')
   t.is(await main.total('agg/1.0.0/darwin/worker/' + bucketName(TIME)), null, 'none waits')
+  t.alike(await main.pending(), [], 'none waits in the list')
 
   await main.remove(Object.keys(totals).filter((key) => key.startsWith('agg/')))
   t.is(Object.keys(await rows(main)).filter((key) => key.startsWith('agg/')).length, 0, 'remove')
