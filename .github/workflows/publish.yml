@@ -16,4 +16,4 @@ jobs:
       - uses: holepunchto/actions/node-base@v1
       - uses: holepunchto/actions/publish@v1
         with:
-          tag: alpha
+          tag: latest
