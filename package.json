@@ -9,7 +9,7 @@
   "scripts": {
     "inline-worker": "npx inline-worker-module hello-pear-worker",
     "format": "prettier . --write",
-    "test": "brittle-bare test/index.js",
+    "test": "brittle-bare test/*.js",
     "lint": "prettier . --check && lunte",
     "start": "bare bin.mjs --no-updates",
     "make": "node scripts/make.js",

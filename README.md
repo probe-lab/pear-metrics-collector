@@ -587,8 +587,15 @@ The platform-specific `make:<platform>-<arch>` scripts build unsigned standalone
 - `workers/main.js` - Bare worker: updates and the collector
 - `index.js` - the class that the package exports, in the collect mode or the read-only mode
 - `lib/collector.js` - the collect mode: finds installs, reads their samples and writes totals
+- `lib/network.js` - the topics, the blind peers and the sessions with installs and other collectors
+- `lib/logs.js` - the install logs of the app
+- `lib/log.js` - one install log: checks its join entry and reads its samples
+- `lib/local.js` - the local database
+- `lib/count.js` - the count step: writes the totals of the marked periods
 - `lib/reader.js` - the read-only mode: reads the shared database with the read token
 - `lib/shared.js` - the shared database with the totals
+- `lib/rows.js` - the keys of the rows in the two databases
+- `lib/json.js` - the values of the rows
 - `lib/totals.js` - makes the sample rows and counts the totals
 - `lib/metrics.js` - the metrics in a sample and their types
 - `lib/types.js` - the metric types: `counter`, `flag`, `state` and `gauge`
@@ -597,7 +604,7 @@ The platform-specific `make:<platform>-<arch>` scripts build unsigned standalone
 - `lib/repl.js` - the terminal commands
 - `scripts/dev-*.js` - local test network and fake install
 - `scripts/make.js` - standalone builder with host selection, signing, and notarization support
-- `test/index.js` - brittle-bare tests
+- `test/*.js` - brittle-bare tests, one file for each module, with shared helpers in `test/helpers/`
 - `docs/` - how the collector reads logs, counts totals and works with other collectors, and the glossary
 
 ## Troubleshooting
