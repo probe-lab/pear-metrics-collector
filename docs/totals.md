@@ -1,0 +1,95 @@
+# How the collector counts totals
+
+This document explains the rows that the collector writes, and when it writes them. The [README](../README.md#what-is-written-when) has a short form.
+
+## Periods and groups
+
+The collector counts one total for each period and group. A period is 5 minutes, in UTC. The name of a period is its start time, such as `2026-12-02T10:05`.
+
+The period of a sample comes from the `time` field of the sample, thus from the clock of the install. The group comes from three fields of the sample: `<version>/<platform>/<process>`.
+
+## The rows
+
+| Row                                          | Database | What it holds                                                   |
+| -------------------------------------------- | -------- | --------------------------------------------------------------- |
+| `inst/<log key>/info`                        | Local    | The time when the collector accepted the log                    |
+| `inst/<log key>/latest`                      | Local    | The newest sample that the collector read, and its entry number |
+| `samples/<period>/<group>/<log key>/<entry>` | Local    | What one sample adds to the total                               |
+| `dirty/<period>/<group>`                     | Local    | A mark: the total of this period and group has new sample rows  |
+| `counted`                                    | Local    | The time of the last count                                      |
+| `agg/<group>/<period>`                       | Shared   | The total, as `{ "count": <samples>, "value": <total> }`        |
+| `writer/<log key>`                           | Shared   | One row for each collector that a writer added                  |
+
+The local database stays on the machine of the collector. It has data about each install, so the collector never shares it. The shared database has only the totals, because each holder of the read token gets each row in it. `cat` in the terminal shows only the value of a total, not its count.
+
+## From a sample to a row
+
+When the collector reads a sample, it writes three rows in one batch: `inst/<log key>/latest`, the sample row and the mark. The mark and the row are in the same batch, so the mark stays after a restart.
+
+Counters in a sample are running totals since pear-metrics started its counters. Thus the sample row has the difference to the sample before it in the same log. Each sample also has a `start` field: the time when the counters started at 0. pear-metrics sets it at each `enable()`, for example after a restart of the app. If `start` changes, the sample row has the full counters of the sample.
+
+The values of flags, states and gauges go into the sample row as they are.
+
+A sample row depends only on the log: on the sample and on the sample before it. If the collector reads a sample two times, it writes the same row again.
+
+## When a total is written
+
+One time each minute, the collector does the count:
+
+1. It saves the time in `counted`.
+2. If it is not a writer of the shared database, it asks to be added and stops here (see [Writers](collectors.md#writers)).
+3. It finds the marks of the periods that are over. A period is over 1 minute after its end.
+4. For each mark, it adds up all sample rows of the period and group again.
+5. It writes each total that has more samples than the row in the shared database. One entry of the shared database holds 250 totals at most. More totals go into the next entries.
+6. It removes the marks.
+7. It removes the sample rows of the periods that are more than 24 hours old.
+8. It drops the old entries of the install logs (see [Retention](install-logs.md#retention)).
+
+For example, a sample from 10:03 UTC is in the period `10:00`. The period ends at 10:05 and is over at 10:06. The first count at or after 10:06 writes the total, thus between 10:06 and 10:07. A dashboard gets no row for a period while the period runs.
+
+The collector writes the totals before it removes the marks. If the collector stops between the two steps, it counts the same totals again at the next count. The result is the same, so it does not write them again.
+
+In the terminal, `cat agg/<group>/<period>` also shows a total that the collector did not write yet. The collector counts it from the sample rows at that time.
+
+## Late samples
+
+A sample can come after the count of its period. For example, the install was offline, or the collector gets the log later from a blind peer or from another collector. The collector then writes the sample row and marks the period again. The next count counts the period again, and writes the total if it has more samples.
+
+A sample counts if its time is less than 24 hours before the clock of the collector. Thus the collector keeps sample rows for 24 hours, and removes older rows at the count.
+
+## Two totals for one period
+
+Two collectors can count different totals for the same period, because one of them has more install logs at that time. Each collector writes only a total with more samples than the row that is in the shared database.
+
+The shared database keeps the row with the higher count. With an equal count, it keeps the row with the greater bytes. Thus the result does not depend on the sequence of the entries, and all collectors and dashboards see the same rows.
+
+The shared database does not merge two totals. It keeps one of them. If two collectors have different installs, the kept total does not include the installs of the other collector.
+
+## Samples that do not count
+
+When a sample does not count, the collector prints `skipped <log key>: <reason>` after the `sample` line:
+
+| Reason                     | Cause                                                                                                         |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `no valid time`            | The `time` field is not an integer                                                                            |
+| `no valid start`           | The `start` field is not an integer. The usual cause is an earlier version of pear-metrics.                   |
+| `no valid version`         | The `version` field is not a valid name                                                                       |
+| `no valid platform`        | The `platform` field is not a valid name                                                                      |
+| `no valid process`         | The `process` field is not a valid name                                                                       |
+| `a metric is not valid`    | A metric has a value of the wrong type, such as a negative counter                                            |
+| `a counter dropped`        | A counter is lower than in the sample before it, and `start` did not change                                   |
+| `too old or too far ahead` | The time of the sample is more than 24 hours before, or more than 5 minutes after, the clock of the collector |
+
+A valid name has up to 32 letters, digits or `. _ + -`, and starts with a letter or a digit.
+
+After a sample with one of the first six reasons, the collector compares the next sample with the last valid sample. Thus the counters of the bad sample are not lost: the next sample adds them.
+
+An entry that is not a sample, or that the collector cannot unseal, gets no line and does not count.
+
+## Removed rows
+
+`rm` in the terminal removes rows from the local database and from the shared database. A remove in the shared database always applies. A later total for the same period and group brings the row back.
+
+`rm` does not block an install. The collector saves the install again with its next sample. A removed total comes back when its period gets a new sample, because the next count then writes it again.
+
+The two databases only grow. A removed row does not free disk space.
