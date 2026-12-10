@@ -2,9 +2,22 @@
 
 > Collects opt-in metrics from Pear app installs
 
-A terminal app on [Bare] that reads the metrics logs of one Pear app's installs. The collectors of the app's developer are the only writers of the app's metrics database. The install side is [pear-metrics].
+A terminal app on [Bare] for the developer of a Pear app. Installs of the app send their metrics with [pear-metrics]. The collector reads these metrics, counts totals per 5 minutes and writes the totals to a shared, encrypted database. Dashboards, such as [pear-dashboard], read the totals from that database.
 
-This package is in early development. It announces itself on a DHT topic of the app, so installs can connect to it. If the app token has blind peers, it also finds installs there. If the app has more collectors, it connects to them on the topic and copies the install logs that it misses. It checks that each log starts with a join entry, saves the last sample of each install, and counts installs and their metrics per 5 minutes. It writes these totals to a shared, encrypted database and puts that database on the blind peers, if there are any. All collectors of the app write to the same database. There is no command yet that reads it on another machine. It is built on the [hello-pear-bare] template:
+This package is in early development.
+
+The package exports one class, `Collector`, with two modes:
+
+| Mode              | Who uses it                                  | Needs                                                      | What it does                                                                      |
+| ----------------- | -------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Collect (default) | The terminal app, and each collector process | The app token, the collector secret key and the read token | Finds the installs, reads their samples and writes the totals                     |
+| Read-only         | Dashboards                                   | The read token                                             | Reads the totals from the blind peers and from the collectors. It writes nothing. |
+
+The terminal app always runs in the collect mode. A dashboard uses the read-only mode through the module (see [Use it as a module](#use-it-as-a-module)).
+
+The app token also sets one of two scenarios. In the sealed scenario, which is the default, only the collectors can read the samples. In the public scenario, each holder of the app token can read them (see [Choose a scenario](#choose-a-scenario)).
+
+It is built on the [hello-pear-bare] template:
 
 - Peer-to-Peer deployment with [pear][pear-docs] CLI
 - Peer-to-Peer Over-the-Air updates with [`pear-runtime`][pear-runtime] module
@@ -13,12 +26,22 @@ This package is in early development. It announces itself on a DHT topic of the 
 
 ## Table of Contents
 
+- [How it works](#how-it-works)
+- [Setup](#setup)
+  - [Create the keys](#create-the-keys)
+  - [Choose a scenario](#choose-a-scenario)
+  - [Storage directory](#storage-directory)
+  - [Add a collector](#add-a-collector)
 - [Usage](#usage)
-  - [Old samples](#old-samples)
-  - [Retention](#retention)
-  - [Several collectors](#several-collectors)
+  - [Start the collector](#start-the-collector)
+  - [Options](#options)
+  - [Terminal commands](#terminal-commands)
+  - [Read the totals](#read-the-totals)
   - [Try it locally](#try-it-locally)
   - [Use it as a module](#use-it-as-a-module)
+- [Behavior](#behavior)
+  - [What is written when](#what-is-written-when)
+  - [Scenarios](#scenarios)
 - [Related Repositories](#related-repositories)
 - [OS Support](#os-support)
 - [Requirements](#requirements)
@@ -39,28 +62,60 @@ This package is in early development. It announces itself on a DHT topic of the 
 - [Project Structure](#project-structure)
 - [Troubleshooting](#troubleshooting)
 
-## Usage
+## How it works
 
-Create the keys for a new app once. This makes the shared database, saves the keys in `collector.json` in the storage directory and prints two tokens:
+```mermaid
+graph LR
+    I[Installs] -->|install logs| B[Blind peers]
+    I -->|install logs| C[Collectors]
+    B -->|install logs| C
+    C -->|totals| D[Dashboards]
+    C -->|totals| B
+    B -->|totals| D
+```
+
+Each install writes its samples to a log, the install log, and gives the log to the collectors of the app. The collector announces itself on a DHT topic that is made from the app token, so installs can connect to it. If the app token has blind peers, the installs also put their logs on the blind peers. The collector then reads from the blind peers the samples that it missed while it was offline.
+
+The collector checks that each log starts with a join entry, and reads each new sample. It keeps the rows about each install in a local database that stays on its machine. One time each minute, it counts the totals and writes them to the shared database.
+
+All collectors of the app write to the same shared database. The collectors find each other on the topic of the app, and copy the install logs that they miss. The collector also puts the shared database on the blind peers. Thus a dashboard with the read token can read the totals while no collector is online.
+
+[docs/glossary.md](docs/glossary.md) defines the terms of pear-metrics, the collector, Pear Dashboard and hyperant.
+
+## Setup
+
+### Create the keys
+
+Create the keys for a new app one time. This makes the shared database, saves the keys in `collector.json` in the storage directory and prints two tokens:
 
 ```sh
 npm start -- --storage ./collector --init --blind-peer <blind peer key>
 ```
 
-| Token      | Goes to    | Gives                                                            |
-| ---------- | ---------- | ---------------------------------------------------------------- |
-| App token  | The app    | What an install needs to send its samples                        |
-| Read token | Dashboards | Read access to the totals. It cannot be taken back from a holder |
+| Token      | Goes to    | Gives                                                             |
+| ---------- | ---------- | ----------------------------------------------------------------- |
+| App token  | The app    | What an install needs to send its samples                         |
+| Read token | Dashboards | Read access to the totals. You cannot take it back from a holder. |
 
-`--blind-peer` can be given more than once. It can also be left out:
+You can give `--blind-peer` more than one time. You can also leave it out:
 
 ```sh
 npm start -- --storage ./collector --init
 ```
 
-The collector announces itself on a DHT topic that is made from the app token. An install that connects to it there gives it its log directly. [pear-metrics] connects to three collectors at most. With blind peers in the app token, installs also put their logs on the blind peers, and the collector reads from them what it missed while it was offline, after an outage of one hour or less (see [Old samples](#old-samples)).
+Without a blind peer, installs give their logs only to the collectors that are online. A dashboard then gets new totals only while a collector is online.
 
-The app token sets one of two scenarios. Without `--public` it is sealed. Add `--public` to `--init` for the public scenario:
+To print the two tokens again, run:
+
+```sh
+npm start -- --storage ./collector --tokens
+```
+
+`collector.json` holds the collector secret key. Keep the file private. Only the owner of the file can read it.
+
+### Choose a scenario
+
+The app token sets one of two scenarios. Without `--public`, the scenario is sealed. To make a public app token, add `--public` to `--init`:
 
 ```sh
 npm start -- --storage ./collector --init --public --blind-peer <blind peer key>
@@ -69,38 +124,94 @@ npm start -- --storage ./collector --init --public --blind-peer <blind peer key>
 |                                            | Sealed (default)                    | Public                              |
 | ------------------------------------------ | ----------------------------------- | ----------------------------------- |
 | Samples in an install log                  | Sealed to the collector key         | Plain                               |
-| Who can read the samples                   | The collector                       | Everyone with the app token         |
-| Who gets the list of logs from a collector | Collectors with the same secret key | Everyone with the app token         |
+| Who can read the samples                   | The collectors                      | Each holder of the app token        |
+| Who gets the list of logs from a collector | Collectors with the same secret key | Each holder of the app token        |
 | Who writes the totals                      | Collectors with the same secret key | Collectors with the same secret key |
 
-`--init` and `--tokens` print the scenario. The app token is in each copy of the app, so a change of scenario needs new keys and a new release of the app. A second `--init` in the same storage directory is refused.
+`--init` and `--tokens` print the scenario. The shared database is encrypted in the two scenarios.
 
-In the public scenario, the app must tell its users that everyone with the app token can read their samples, and count totals from the samples of all installs. The shared database is encrypted in the two scenarios.
+Each copy of the app has the app token. To change the scenario, you must make new keys and release a new version of the app. The collector refuses a second `--init` in the same storage directory.
 
-The read token has the key of the shared database, the key that decrypts it, and the blind peers. An app has one read token, and `collector.json` holds it. The collector puts the shared database on these blind peers, so a holder of the read token can get the totals from them while the collector is offline. The blind peers cannot read it. The collector also announces itself on a DHT topic that is made from the key of the shared database. A holder of the read token that connects to it there gets the totals from the collector. With no blind peer, the read token lists none, and a holder gets new totals only while a collector is online. A holder of the read token cannot write to the database. No command takes a read token yet.
+In the public scenario, the app must tell its users that each holder of the app token can read their samples. Such a holder can also count totals from them.
 
-To print both tokens again, run:
+### Storage directory
 
-```sh
-npm start -- --storage ./collector --tokens
-```
+`--storage` sets the storage directory. Without it, `npm start` uses `pear/pear-metrics-collector` in the temporary directory of the system. A standalone build uses the persistent storage directory of the system. Give `--storage` to keep the data after a restart of the machine.
 
-Start the collector:
+The storage directory holds:
+
+| Path                     | What it holds                                                            |
+| ------------------------ | ------------------------------------------------------------------------ |
+| `collector.json`         | The app token, the collector secret key and the read token               |
+| `app-storage/`           | The install logs, the local database and the copy of the shared database |
+| `pear-runtime/corestore` | The data of the updater                                                  |
+
+### Add a collector
+
+You can run more than one collector for one app. An install connects to three collectors at most, so a collector does not get each install directly. The collectors copy the logs from each other.
+
+1. Make a storage directory for the new collector:
+
+   ```sh
+   mkdir ./collector-2
+   ```
+
+2. Copy `collector.json` from the first collector:
+
+   ```sh
+   cp ./collector/collector.json ./collector-2/
+   ```
+
+3. Start the new collector:
+
+   ```sh
+   npm start -- --storage ./collector-2
+   ```
+
+Copy only `collector.json`, not the other data of the storage directory. Do not run `--init` again, because that makes keys for a new app.
+
+A new collector cannot write to the shared database at once. A collector that can write must be online and add it as a writer. Until then, the new collector reads samples and keeps them, and it writes their totals later. [docs/collectors.md](docs/collectors.md) explains how the collectors work together.
+
+## Usage
+
+### Start the collector
 
 ```sh
 npm start -- --storage ./collector
 ```
 
-It prints one line per install and per sample:
+It prints one line for each event:
 
-```
-accepted <log key>
-sample <log key>
-```
+| Line                          | Meaning                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------- |
+| `accepted <log key>`          | The log starts with a join entry. The collector reads its samples.              |
+| `rejected <log key>`          | The first entry of the log is not a join entry. The collector does not read it. |
+| `sample <log key>`            | The collector read a new sample from the log.                                   |
+| `skipped <log key>: <reason>` | The sample before this line does not count in the totals.                       |
 
-If a sample does not count in the totals, a line with the reason follows it, such as `skipped <log key>: no valid start`. An install with an older version of pear-metrics is the usual cause.
+[docs/totals.md](docs/totals.md#samples-that-do-not-count) lists the reasons. An install with an earlier version of pear-metrics is the usual cause.
 
-In a terminal, you can type commands while it runs:
+To stop the collector, push Ctrl+C.
+
+### Options
+
+| Option                   | Default                                     | What it does                                                                        |
+| ------------------------ | ------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `--storage <dir>`        | See [Storage directory](#storage-directory) | Sets the storage directory                                                          |
+| `--init`                 |                                             | Makes the keys for a new app, prints the tokens and stops                           |
+| `--public`               |                                             | With `--init`: makes a public app token                                             |
+| `--blind-peer <key>`     | No blind peer                               | With `--init`: adds a blind peer to the tokens. You can give it more than one time. |
+| `--tokens`               |                                             | Prints the tokens again and stops                                                   |
+| `--bootstrap <nodes>`    | The public DHT                              | Sets the DHT bootstrap nodes, as `host:port,host:port`, for a test network          |
+| `--max-outage <minutes>` | 60                                          | After an outage up to this time, the collector reads the samples that it missed     |
+| `--retention <days>`     | 7                                           | Sets the time to keep each entry of an install log                                  |
+| `--no-updates`           | `npm start` gives it                        | Disables the OTA updates for this run                                               |
+
+[docs/install-logs.md](docs/install-logs.md) explains `--max-outage` and `--retention`.
+
+### Terminal commands
+
+In a terminal, you can type commands while the collector runs:
 
 ```
 > ls inst/
@@ -108,9 +219,21 @@ In a terminal, you can type commands while it runs:
 > cat inst/<log key>/latest
 ```
 
-`ls` lists what is under a path and `cat` shows one row. `rm` removes one row, and `rm -r` every row under a path. `help` lists the commands. The commands show two databases as one: the totals under `agg/`, which are in the shared database, and the rows per install, which stay on this machine. The shared database also has one row under `writer/` for each collector that was added as a writer. `rm` does not block an install: it is saved again with its next sample. `rm` of a total removes it until its 5 minutes get a new sample. Then the collector counts them again and the total is back.
+| Command        | What it does                  |
+| -------------- | ----------------------------- |
+| `ls [path]`    | Lists what is under a path    |
+| `cat <path>`   | Shows one row                 |
+| `rm <path>`    | Removes one row               |
+| `rm -r <path>` | Removes each row under a path |
+| `help`         | Lists the commands            |
 
-The collector counts totals per 5 minutes, in UTC:
+The commands show two databases as one. The totals under `agg/` are in the shared database. The rows about each install are in the local database, which stays on this machine. The shared database also has one row under `writer/` for each collector that a writer added.
+
+`rm` does not block an install. The collector saves the install again with its next sample. `rm` of a total removes it until its period gets a new sample. Then the collector counts the total again.
+
+### Read the totals
+
+The collector counts totals per period of 5 minutes, in UTC. The name of a period is its start time:
 
 ```
 > ls agg/1.0.0/darwin/worker/
@@ -129,89 +252,32 @@ The collector counts totals per 5 minutes, in UTC:
 }
 ```
 
-The path is `agg/<version>/<platform>/<process>/<start of the 5 minutes>`. `samples` is the number of samples that the total counts, and `installs` the number of installs that sent them. Each metric has a type (see `lib/metrics.js`):
+The path is `agg/<version>/<platform>/<process>/<period>`. The collector writes a total 1 to 2 minutes after the end of its period. `samples` is the number of samples in the total, and `installs` is the number of installs that sent them.
 
-| Type      | Example                        | Total                              |
-| --------- | ------------------------------ | ---------------------------------- |
-| `counter` | connections, punches, requests | how often it happened in 5 minutes |
-| `flag`    | firewalled                     | installs that last said yes        |
-| `state`   | NAT type                       | installs that last had each value  |
-| `gauge`   | event loop lag                 | p50 and p99 over the installs      |
+Each metric has a type (see `lib/metrics.js`):
 
-A sample has the p50 and p99 of its event loop lag. For each install, the collector takes the median of its p50 values and its largest p99. So `loopLag.p99.p50` is the p50 over the installs of the largest p99. With fewer than 100 installs, the p99 over the installs is the largest value.
+| Type      | Example                        | Total                                           |
+| --------- | ------------------------------ | ----------------------------------------------- |
+| `counter` | connections, punches, requests | How often it occurred in the period             |
+| `flag`    | firewalled                     | The number of installs that last said yes       |
+| `state`   | NAT type                       | The number of installs that last had each value |
+| `gauge`   | event loop lag                 | The p50 and the p99 over the installs           |
 
-An install counts once. Do not add up installs over several paths: an install can be in more than one, such as after an update.
+A sample has the p50 and the p99 of its event loop lag. For each install, the collector takes the median of its p50 values and its largest p99 value. Thus `loopLag.p99.p50` is the p50 over the installs of the largest p99. With fewer than 100 installs, the p99 over the installs is the largest value.
 
-The totals come from three kinds of rows:
+An install counts one time in a total. Do not add up the installs of more than one path. One install can be in more than one path, for example after an update.
 
-1. `samples/<start>/<group>/<log key>/<entry>`: what one sample adds. Counters in a sample are running totals, so this is the difference to the install's sample before it. After an app restart, counters begin at 0 again. A group is `<version>/<platform>/<process>`.
-2. `dirty/<start>/<group>`: a mark that this total has new rows. It is written together with the row, so it survives a restart.
-3. `agg/<group>/<start>`: the total, in the shared database. Once a minute, the collector takes the marked totals whose 5 minutes are over. It adds up all rows of each one again, writes them in one entry (250 totals at most, then the next entry), then removes the marks.
-
-The collector writes a total after its 5 minutes are over, at the first count that is at least one minute after their end. So a reader, such as a dashboard, gets no row while the 5 minutes run. It gets the row 1 to 2 minutes after their end. The 5 minutes of a sample come from the clock of the install. A late sample marks its total again, and the next count writes it again.
-
-In the terminal, `cat agg/<group>/<start>` also shows a total that is not written yet. The collector counts it from the sample rows at that moment. `ls` lists only the totals that are written.
-
-In the shared database, a row is `{ "count": <samples>, "value": <total> }`. The collector writes a total only if it counts more samples than the row that is there. The database keeps the row with the higher count. With an equal count, it keeps the row with the greater bytes, so the result does not depend on the order. `cat` shows the value.
-
-A row depends only on the install's log, so a sample that is read twice makes the same row again. If a sample is bad, the next one makes up for it. A late sample corrects the total. Samples more than 24 hours late are not counted, so older rows are removed. This does not free disk space, because the database only grows.
-
-### Old samples
-
-A collector does not read the samples that a log had before the collector saw it. From a new log it downloads two entries: the first one, which is the join entry, and the newest one. The newest sample is the start value of the counters. The collector saves it as `inst/<log key>/latest` and does not count it, so it prints `accepted` and no `sample` line. It counts from the next sample. For a counter, that is the difference to the start value. A log with no sample has no start value, and its first sample counts with its full counters. The same applies when the newest entry is not a valid sample: the next sample counts with its full counters.
-
-This is the same for a log from an install, from a blind peer and from another collector. The totals of a new collector start with the 5 minutes of its start. The totals of the time before are in the shared database, if a collector was online at that time. Samples that no collector read at their time are in no total.
-
-`cat inst/<log key>/latest` shows a start value like each other sample. The row does not say that the sample was not counted.
-
-Once a minute, at the count, the collector saves the time in the row `counted`. At its next start, it compares that time with the clock:
-
-| Time since the last count            | What the collector does with each saved log                              |
-| ------------------------------------ | ------------------------------------------------------------------------ |
-| One hour or less                     | It reads and counts each entry that it missed                            |
-| More than one hour, or no saved time | It downloads the newest entry as the start value, and no entry before it |
-
-`--max-outage <minutes>` sets this limit. With `--max-outage 0`, the collector reads the entries that it missed after an outage up to the retention (see [Retention](#retention)). With a limit above 0, the 5 minutes of a longer outage have no totals from this collector. A collector that was online at that time has them.
-
-### Retention
-
-The collector and the install keep each entry of an install log for 7 days, and then drop it from their disk. The totals in the shared database stay. The collector drops only entries that it read, and it keeps the first entry and the newest entry that it read. A collector that gets the log later reads these two. The install keeps its first and its newest entry.
-
-A log holds no time for each entry. So once a day, at the count, the collector saves the time and the entry that it read last in the local data of the log, and it drops the entries before the entry of a time that is more than 7 days ago. An entry goes when it is 7 to 8 days old.
-
-`--retention <days>` sets the time. The install has its own setting, with the same default (see [pear-metrics](https://github.com/probe-lab/pear-metrics)). After an outage of more than the retention, the collector does not read the entries that it missed, also with `--max-outage 0`, because the install can have dropped them.
-
-The disk space comes back when the storage compacts its files, which can take some days. A blind peer does not drop old entries. When it holds more than its limit (100 GB by default), it removes all entries of the logs that changed least recently, and keeps the entries that come after.
-
-So the next entry that the collector waits for can be gone. Once a minute, it checks the peers of the log that are connected. If each of them says that it does not have the entry, the collector goes on at the newest entry, as with a new log: the newest sample is the start value and does not count. The collector keeps waiting while no peer of the log is connected, and while a peer has the entry or did not answer yet, so an install that is offline or a slow peer does not make it skip samples. A blind peer that removed the entries of a log cannot prove the length of the log to a collector that did not have that length before. That collector waits until the install or a different collector connects. A new collector that finds a log without its first entry does not reject it. It tries again when a peer names the log again.
-
-### Several collectors
-
-More than one collector can run for one app. An install connects to three collectors at most, so a collector does not get each install directly. The collectors find each other on the topic of the app. Each collector tells the others which install logs it accepted. A collector that gets a new log this way copies its first and its newest entry, and then each new entry. A collector that starts later also gets the installs that stopped before it started, if one other collector is online. It does not count their old samples (see [Old samples](#old-samples)).
-
-A second collector needs a copy of `collector.json` from the first one, and its own storage directory:
-
-```sh
-mkdir ./collector-2
-cp ./collector/collector.json ./collector-2/
-npm start -- --storage ./collector-2
-```
-
-Copy only this file, not the rest of the storage directory, and do not run `--init` again: that makes keys for a new app. The file holds the collector secret key, so keep it private. In the sealed scenario, a collector gives its list of logs only to collectors with this key.
-
-All collectors write to one totals database, and a dashboard reads it with the one read token of the app. `--init` makes the database in the storage directory of the first collector. The read token in `collector.json` tells a second collector which database to open, and `--tokens` prints the same two tokens in each storage directory.
-
-A new collector cannot write to the database at once. It names its log to the other collectors, and a collector that can write adds it as a writer. Only a collector with the collector secret key can ask for this, in the two scenarios. So a new collector needs one collector that can write online at its first start. Until it is added, it reads samples and keeps them, and it writes their totals after that. It asks again each minute. When it is a writer, it needs no other collector to start or to write.
-
-Two collectors can count different totals for the same 5 minutes, because one of them has more install logs at that time. The database keeps the total with the higher sample count, so all collectors and all dashboards see the same rows.
+`cat agg/<group>/<period>` also shows a total that the collector did not write yet. The collector counts it from the sample rows at that time. `ls` lists only the totals that the collector wrote.
 
 ### Try it locally
 
-`npm run dev:network` starts a test network and a blind peer on this machine and prints the commands to run next. `npm run dev:install -- <app token> <bootstrap>` starts a fake install that sends a sample every 5 seconds. Add `--public` to the `--init` command to try the public scenario.
+`npm run dev:network` starts a test network and a blind peer on this machine. It prints the commands to run next. `npm run dev:install -- <app token> <bootstrap>` starts a fake install that sends a sample each 5 seconds. To try the public scenario, add `--public` to the `--init` command.
 
-To try a collector with no blind peer, run `npm run dev:network -- --no-blind-peer`. It starts the test network only. The fake install then needs `--direct` at the end of its command: it looks up the topic and connects to the collectors that it finds. With a blind peer, `--direct` makes it send on the two paths. To try several collectors, copy `collector.json` to a second storage directory and start a collector there with the same `--bootstrap`, while the first collector runs.
+To try a collector without a blind peer, run `npm run dev:network -- --no-blind-peer`. This starts only the test network. Then add `--direct` at the end of the command for the fake install. With `--direct`, the fake install looks up the topic and connects to the collectors that it finds. With a blind peer, `--direct` makes the fake install send on the two paths.
 
-An app that sends over the public DHT, such as `snake`, cannot reach a local test network. For it, run `npm run dev:network -- --public`: this starts only the blind peer, on the public DHT. Leave out the bootstrap nodes in the other commands.
+To try more than one collector, do the steps in [Add a collector](#add-a-collector) while the first collector runs. Give the same `--bootstrap` to each collector.
+
+An app that sends over the public DHT, such as `snake`, cannot reach a local test network. For such an app, run `npm run dev:network -- --public`. This starts only the blind peer, on the public DHT. Do not give bootstrap nodes in the other commands.
 
 ### Use it as a module
 
@@ -231,20 +297,73 @@ await collector.ready()
 
 `store` is a Corestore that the caller does not replicate with other peers, and `swarm` is a Hyperswarm. The two stay open when the collector closes.
 
-| Member                                                 | Read-only           | Collects |
-| ------------------------------------------------------ | ------------------- | -------- |
-| `bee`: the totals, as a Hyperbee                       | Yes                 | Yes      |
-| `connected`, and the events `connect` and `disconnect` | Yes                 | Yes      |
-| The event `update`: the totals changed                 | Yes                 | Yes      |
-| `writable`: it can write totals                        | Always `false`      | Yes      |
-| `installs`: the rows per install, as a Hyperbee        | `null`              | Yes      |
-| `install(key)`, `samples(key, opts)`                   | The promise rejects | Yes      |
-| `remove(keys)`, `total(key)`, `summarize()`            | The promise rejects | Yes      |
-| The events `accept`, `reject`, `sample` and `skip`     | No                  | Yes      |
+| Option               | Mode      | Default                  | What it sets                                                             |
+| -------------------- | --------- | ------------------------ | ------------------------------------------------------------------------ |
+| `swarm`              | Both      |                          | The Hyperswarm                                                           |
+| `readToken`          | Both      |                          | The read token                                                           |
+| `readOnly`           | Both      | `false`                  | `true` selects the read-only mode                                        |
+| `token`              | Collect   |                          | The app token                                                            |
+| `collectorSecretKey` | Collect   |                          | The collector secret key, as a buffer                                    |
+| `interval`           | Collect   | 60,000 ms                | The time between two counts                                              |
+| `maxOutage`          | Collect   | 3,600,000 ms             | The same as `--max-outage`, in ms                                        |
+| `retention`          | Collect   | 7 days, in ms            | The same as `--retention`, in ms                                         |
+| `recheck`            | Collect   | 60,000 ms                | The time between two checks for an entry that is gone                    |
+| `backoff`            | Read-only | 1, 2, 5, 15, 30 and 60 s | The times before each next try to connect, in ms. The last time repeats. |
 
-A read-only collector joins no topic and announces nothing. It connects to the blind peers of the read token and to the collectors that are online, and it keeps its own copy of the totals. To change the mode, close the collector and make a new one.
+| Member                                                 | Read-only           | Collect |
+| ------------------------------------------------------ | ------------------- | ------- |
+| `bee`: the totals, as a Hyperbee                       | Yes                 | Yes     |
+| `connected`, and the events `connect` and `disconnect` | Yes                 | Yes     |
+| The event `update`: the totals changed                 | Yes                 | Yes     |
+| `writable`: it can write totals                        | Always `false`      | Yes     |
+| `installs`: the local database, as a Hyperbee          | `null`              | Yes     |
+| `install(key)`, `samples(key, opts)`                   | The promise rejects | Yes     |
+| `remove(keys)`, `total(key)`, `summarize()`            | The promise rejects | Yes     |
+| The events `accept`, `reject`, `sample` and `skip`     | No                  | Yes     |
 
-`samples(key, { from, to, wait })` gives the samples of one install in a time range, oldest first, read from its log. The collector has the entries that it read since it saw the log for the first time. With `wait`, a time in ms, it also asks the connected peers for the entries that it does not have. `key` is the log key of the install, as a buffer or as the text in the rows `inst/<log key>/`.
+A read-only collector joins no topic and announces nothing. It connects to the blind peers of the read token and to the collectors that are online. It keeps its own copy of the totals. To change the mode, close the collector and make a new one.
+
+`samples(key, { from, to, wait })` gives the samples of one install in a time range, oldest first, from its log. The collector has the entries that it read since it first saw the log. With `wait`, a time in ms, it also asks the connected peers for the entries that it does not have. `key` is the log key of the install, as a buffer or as the text in the rows `inst/<log key>/`.
+
+`Collector.readToken(store, token)` makes the shared database of a new app in the store of its first collector, and returns the read token. `--init` uses it.
+
+## Behavior
+
+### What is written when
+
+The collector writes to three places: the local database, the shared database and the install logs on its disk.
+
+| Data                                         | Where                 | Written                                                           | Removed                                                                                   |
+| -------------------------------------------- | --------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `collector.json`                             | The storage directory | At `--init`                                                       | Never                                                                                     |
+| `inst/<log key>/info`                        | The local database    | When the collector accepts a log                                  | With `rm`                                                                                 |
+| `inst/<log key>/latest`                      | The local database    | For each sample that the collector reads                          | With `rm`                                                                                 |
+| `samples/<period>/<group>/<log key>/<entry>` | The local database    | For each sample that counts                                       | At the count, after its period is more than 24 hours old                                  |
+| `dirty/<period>/<group>`                     | The local database    | With each sample row                                              | At the first count after the period is over                                               |
+| `counted`                                    | The local database    | At each count, one time each minute                               | Never                                                                                     |
+| `agg/<group>/<period>`                       | The shared database   | At the first count that is 1 minute or more after the period ends | With `rm`                                                                                 |
+| `writer/<key>`                               | The shared database   | When a writer adds a collector                                    | Never                                                                                     |
+| Entries of install logs                      | `app-storage/`        | When the collector reads them                                     | After the retention, but not the first entry and the newest entry that the collector read |
+
+A group is `<version>/<platform>/<process>`. For example, a sample from 10:03 UTC is in the period `10:00`. The period ends at 10:05. The collector writes the total at its first count at or after 10:06, thus between 10:06 and 10:07.
+
+[docs/totals.md](docs/totals.md) explains each row and when it changes.
+
+### Scenarios
+
+| Scenario                                                             | What the collector does                                                                              | Details                                                               |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| It finds a new log                                                   | Reads the join entry and the newest entry. The newest sample is the start value and does not count.  | [Old samples](docs/install-logs.md#old-samples)                       |
+| The first entry of a log is not a join entry                         | Rejects the log                                                                                      | [New logs](docs/install-logs.md#new-logs)                             |
+| pear-metrics starts its counters again, such as after an app restart | Counts the counters of the next sample from 0                                                        | [From a sample to a row](docs/totals.md#from-a-sample-to-a-row)       |
+| A sample is late, but less than 24 hours                             | Counts the total of its period again, and writes it again                                            | [Late samples](docs/totals.md#late-samples)                           |
+| A sample is more than 24 hours late or 5 minutes early               | Does not count it                                                                                    | [Samples that do not count](docs/totals.md#samples-that-do-not-count) |
+| The collector was offline for 1 hour or less                         | Reads and counts each sample that it missed                                                          | [Outages](docs/install-logs.md#outages)                               |
+| The collector was offline for more than 1 hour                       | Goes on at the newest entry of each log. The missed periods have no totals from this collector.      | [Outages](docs/install-logs.md#outages)                               |
+| No connected peer has the next entry of a log                        | Goes on at the newest entry                                                                          | [Entries that are gone](docs/install-logs.md#entries-that-are-gone)   |
+| No peer of a log is connected                                        | Waits                                                                                                | [Entries that are gone](docs/install-logs.md#entries-that-are-gone)   |
+| A new collector is not a writer yet                                  | Keeps its sample rows and asks to be added each minute. It writes the totals after a writer adds it. | [Writers](docs/collectors.md#writers)                                 |
+| Two collectors count different totals for one period                 | The shared database keeps the total with more samples                                                | [Two totals for one period](docs/totals.md#two-totals-for-one-period) |
 
 ## Related Repositories
 
@@ -301,7 +420,7 @@ npm start -- --updates
 
 A tag that starts with `v` starts `.github/workflows/publish.yml`. The workflow publishes the package to npm and creates the GitHub release with the tarball attached. npm trusts the workflow, so the repository holds no npm token.
 
-Set up once:
+Set up one time:
 
 1. On npmjs.com, open `pear-metrics-collector`, Settings, Trusted Publisher. Enter the repository `probe-lab/pear-metrics-collector`, the workflow `publish.yml` and the environment `npm`.
 2. Create the environment `npm` in the repository settings on GitHub.
@@ -315,7 +434,7 @@ While the version has an `-alpha` suffix, the workflow publishes under the `alph
 3. Run `git push && git push --tags`.
 4. Check the run in the Actions tab.
 
-The tag is `v` and the version in `package.json`. npm refuses to publish a version twice. If a run fails, run the job again. Do not move the tag.
+The tag is `v` and the version in `package.json`. npm refuses to publish a version two times. If a run fails, run the job again. Do not move the tag.
 
 #### Stable release
 
@@ -345,13 +464,9 @@ npm start -- --no-updates
 
 The main CLI starts `workers/main.js` as a Bare sidecar and communicates with it over framed IPC.
 
-Maintainers use `hello-pear-worker` and [`inline-worker`](https://github.com/holepunchto/inline-worker) as development dependencies. After updating the worker package, inline it and save its runtime dependencies in this app:
+The worker runs the updater and the collector. It sends one line to the CLI for each event of the collector, and runs the terminal commands that the CLI sends. The collector has its own Corestore in `app-storage/`. With updates on, the swarm replicates the store of the updater with each connection, so the collector does not use that store.
 
-```sh
-npm run inline-worker
-```
-
-Commit `workers/main.js`, `package.json`, and `package-lock.json` together. Users receive the committed worker and do not need to run this command. Remove the worker's source URL and version comment before editing it to preserve your changes on later updates.
+Maintainers use `hello-pear-worker` and [`inline-worker`](https://github.com/holepunchto/inline-worker) as development dependencies. `workers/main.js` started as the inlined worker of `hello-pear-worker`, and now also has the code that starts the collector. It has no source URL and version comment, so `npm run inline-worker` does not replace it. To take a change from `hello-pear-worker`, copy the change into `workers/main.js` by hand.
 
 ## Peer-to-Peer Deployments
 
@@ -401,7 +516,7 @@ npx pear-install pear://<key>
 
 ## Scripts
 
-- `npm run inline-worker` - update the committed worker and its runtime dependencies (maintainers)
+- `npm run inline-worker` - update the committed worker and its runtime dependencies (maintainers, see [Workers](#workers))
 - `npm start` - run the Bare CLI in dev mode (`bare bin.mjs --no-updates`)
 - `npm run dev:network` - start a local test network and blind peer
 - `npm run dev:install` - start a fake install that sends samples
@@ -436,21 +551,31 @@ The platform-specific `make:<platform>-<arch>` scripts build unsigned standalone
 - `bin.mjs` - CLI entrypoint and runtime wiring
 - `app.js` - update resource used by the entrypoint
 - `workers/main.js` - Bare worker: updates and the collector
-- `index.js` - the class that the package exports: a collector, or with `readOnly` a reader of the totals
-- `lib/collector.js` - finds installs, reads their samples and writes totals
+- `index.js` - the class that the package exports, in the collect mode or the read-only mode
+- `lib/collector.js` - the collect mode: finds installs, reads their samples and writes totals
+- `lib/reader.js` - the read-only mode: reads the shared database with the read token
 - `lib/shared.js` - the shared database with the totals
-- `lib/reader.js` - reads the shared database of a collector with its read token
-- `lib/keys.js` - creates, saves and loads the collector's keys
+- `lib/totals.js` - makes the sample rows and counts the totals
+- `lib/metrics.js` - the metrics in a sample and their types
+- `lib/types.js` - the metric types: `counter`, `flag`, `state` and `gauge`
+- `lib/keys.js` - creates, saves and loads the keys in `collector.json`
+- `lib/read-token.js` - encodes and decodes the read token
+- `lib/repl.js` - the terminal commands
 - `scripts/dev-*.js` - local test network and fake install
 - `scripts/make.js` - standalone builder with host selection, signing, and notarization support
 - `test/index.js` - brittle-bare tests
+- `docs/` - how the collector reads logs, counts totals and works with other collectors, and the glossary
 
 ## Troubleshooting
 
 - `INVALID_URL: Invalid URL 'pear://<YOUR_KEY_HERE>'` means the placeholder `upgrade` link in `package.json` has not been replaced. Run `pear touch`, then put the generated `pear://...` link in `package.json`.
 - If updates do not trigger, verify `package.json` contains a valid `upgrade` Pear link and that peers are seeding the target drive.
 - If `npm run make` fails on unsupported hosts, run a specific `make:<platform>-<arch>` script or build on a supported host.
-- This template does not implement app-level data persistence; it is a minimal CLI + updater example.
+- `no keys in <dir>: run with --init first` means that the storage directory has no `collector.json`. Make sure that `--storage` is correct. For a new app, run `--init`.
+- `<dir> already has keys` means that `--init` found `collector.json`. To print the tokens, use `--tokens`.
+- `no read token in <dir>` means that `collector.json` is from an earlier version. Run `--init` in a new storage directory.
+- `skipped <log key>: no valid start` usually means that the install has an earlier version of pear-metrics.
+- If a new collector writes no totals, it is not a writer yet. Make sure that a collector that can write is online. The new collector asks again each minute.
 
 <!-- Reference Links -->
 
