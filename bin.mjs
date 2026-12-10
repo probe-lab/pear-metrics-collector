@@ -26,6 +26,7 @@ const cmd = command(
   flag('--tokens', 'print the tokens again'),
   flag('--blind-peer <key>', 'blind peer key for --init, can be given more than once').multiple(),
   flag('--bootstrap <nodes>', 'DHT bootstrap nodes as host:port,host:port (for a test network)'),
+  flag('--port <port>', 'UDP port of the DHT node, to open it in a firewall (default: random)'),
   flag('--max-outage <minutes>', 'missed samples are read after an outage up to this (default 60)'),
   flag('--retention <days>', 'entries of install logs are kept for this time (default 7)')
 )
@@ -36,8 +37,13 @@ if (cmd.flags.help) Bare.exit()
 const updates = cmd.flags.updates
 const storage = cmd.flags.storage || (isDev ? null : path.join(persistent(), appName))
 const dir = storage || path.join(os.tmpdir(), 'pear', appName)
+const port = cmd.flags.port === undefined ? null : Number(cmd.flags.port)
 
 try {
+  if (port !== null && !(Number.isInteger(port) && port > 0 && port < 65536)) {
+    throw new Error('--port must be a number from 1 to 65535')
+  }
+
   if (cmd.flags.init) {
     if (Keys.has(dir)) throw new Error(`${dir} already has keys`)
 
@@ -72,6 +78,7 @@ const app = new App({
   upgrade: pkg.upgrade,
   name: isWindows ? appName + '.exe' : appName,
   bootstrap: cmd.flags.bootstrap || null,
+  port,
   maxOutage: cmd.flags.maxOutage || null,
   retention: cmd.flags.retention || null
 })
@@ -89,6 +96,11 @@ app.on('update-applied', () =>
   print(() => console.log('[updater] applied update, restart to run latest version'))
 )
 app.on('error', (err) => print(() => console.error('[app:error]', err)))
+// The collector cannot run, such as with a port that is not free
+app.on('fatal', (err) => {
+  print(() => console.error('[app:error]', err.message))
+  app.exit(1)
+})
 
 process.on('SIGHUP', () => app.exit(129))
 process.on('SIGINT', () => app.exit(130))

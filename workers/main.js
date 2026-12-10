@@ -28,12 +28,13 @@ const updaterConfig = {
 const bootstrap = argv(6) ? argv(6).split(',') : undefined
 const maxOutage = argv(7) ? Number(argv(7)) * 60_000 : undefined // minutes
 const retention = argv(8) ? Number(argv(8)) * 24 * 60 * 60_000 : undefined // days
+const port = argv(9) ? Number(argv(9)) : undefined // of the DHT node, random without it
 
 const pipe = new FramedStream(Bare.IPC)
 const store = new Corestore(path.join(updaterConfig.dir, 'pear-runtime', 'corestore'))
 // No limit on peers: the connections from installs and readers count too, and
 // at the limit the swarm does not connect to another collector again
-const swarm = new Hyperswarm({ bootstrap, maxPeers: Infinity })
+const swarm = new Hyperswarm({ bootstrap, port, maxPeers: Infinity })
 const pear = new PearRuntime({ ...updaterConfig, swarm, store })
 
 pear.updater.on('error', (err) => pipe.write('updater-error ' + err.message))
@@ -73,7 +74,7 @@ collector.on('accept', (key) => pipe.write('accepted ' + IdEnc.encode(key)))
 collector.on('reject', (key) => pipe.write('rejected ' + IdEnc.encode(key)))
 collector.on('sample', (key) => pipe.write('sample ' + IdEnc.encode(key)))
 collector.on('skip', (key, reason) => pipe.write(`skipped ${IdEnc.encode(key)}: ${reason}`))
-collector.ready().catch((err) => pipe.write('collector-error ' + err.message))
+start().catch((err) => pipe.write('collector-error ' + err.message))
 
 goodbye(async () => {
   await collector.close()
@@ -112,4 +113,37 @@ pipe.on('data', async (data) => {
   }
 })
 
-pipe.write('Collector started, waiting for installs')
+async function start() {
+  const { dht } = swarm
+
+  // When the port is not free, the DHT node takes another one, and a
+  // firewall rule for the port does not match then
+  await dht.bind()
+  const bound = dht.localAddress().port
+  if (port && bound !== port) {
+    pipe.write(`fatal UDP port ${port} is not free`)
+    return
+  }
+
+  pipe.write('Collector started, waiting for installs')
+  await collector.ready()
+
+  // Says if peers reach the DHT node without a hole punch. The first check
+  // is at the end of the bootstrap. The node checks again later, and when
+  // its address changes.
+  let last = null
+  const report = () => {
+    const address = dht.remoteAddress()
+    const line =
+      address === null
+        ? `DHT node on UDP port ${bound}: firewalled, peers connect with a hole punch`
+        : `DHT node ${address.host}:${address.port}: public, peers connect directly`
+    if (line !== last) pipe.write(line)
+    last = line
+  }
+
+  await dht.fullyBootstrapped()
+  report()
+  dht.on('persistent', report)
+  dht.on('nat-update', report)
+}
