@@ -170,6 +170,10 @@ _Avoid_: dirty flag, dirty row
 The step that a collector does one time each minute. It adds up the sample rows of each marked period that is over and writes the totals.
 _Avoid_: count step, summarize, aggregation, flush
 
+**Grace time**:
+The time after the end of a period in which a late sample still counts in its total: 1 hour for 5 minutes and for an hour, 1 day for a day. At its end the collector counts the total one more time, and the total is final.
+_Avoid_: late window, lateness, allowed delay
+
 **Local database**:
 The database of one collector with the rows about each install. It stays on the machine of the collector.
 _Avoid_: private database, installs database, cache

@@ -50,7 +50,7 @@ After an outage of more than 1 hour, the collector waits for the first peer of e
 
 `--max-outage <minutes>` sets the limit. With `--max-outage 0`, the collector reads the entries that it missed after an outage up to the retention (see [Retention](#retention)). With a limit above 0, the periods of a longer outage have no totals from this collector. A collector that was online at that time has them.
 
-Samples that are more than 24 hours late do not count (see [Late samples](totals.md#late-samples)). With a limit of 0 or of more than 24 hours, the collector can read samples that are older than 24 hours. It skips them with `too old or too far ahead`.
+A sample that the collector reads after an outage counts only in the totals whose grace time is not over: 1 hour after the end of its 5 minutes or its hour, 1 day after the end of its day (see [Late samples](totals.md#late-samples)). With a limit of 0 or of more than 1 day, the collector can read samples whose day is past its grace time. It skips them with `too old or too far ahead`.
 
 ## Retention
 

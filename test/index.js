@@ -30,10 +30,12 @@ const types = require('../lib/types')
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
-// One time for all samples, so they share a total. Its 5 minutes and its hour
-// are over, so the next count step writes the totals. Its day is over only
-// after midnight UTC.
-const TIME = Date.now() - 2 * MINUTE - ((Date.now() - 2 * MINUTE) % HOUR) - 10 * MINUTE
+// One time for all samples, so they share a total. Its 5 minutes are over, so
+// the next count step writes the total, and its grace time is not.
+const TIME = Date.now() - 10 * MINUTE
+// After the grace time of the 5 minutes and the hour of TIME: a count step
+// counts their totals one more time, with the samples that came late
+const FINAL = TIME + 2 * HOUR
 
 test('reads the samples of an install that joins while it runs', async (t) => {
   const net = await createNetwork(t)
@@ -559,7 +561,7 @@ test('away: after 10 minutes, reads and counts each entry that it missed', async
   second.on('sample', (key, value) => seen.push(value.n))
   await second.ready()
   t.ok(await waitUntil(() => seen.length >= 3), 'it reads the entries')
-  await second.summarize()
+  await second.summarize(FINAL)
 
   t.alike(seen, [3, 4, 5])
   t.alike(await total(second), {
@@ -676,7 +678,7 @@ test('retention: after a drop and a restart, goes on after the saved entry', asy
   second.on('sample', (key, value) => seen.push(value.n))
   await second.ready()
   t.ok(await waitUntil(() => seen.length >= 2), 'it reads the entries that it missed')
-  await second.summarize()
+  await second.summarize(FINAL)
 
   t.alike(seen, [4, 5])
   t.alike(await downloaded(second, install.key), [0, 3, 4, 5], 'no dropped entry is downloaded')
@@ -786,7 +788,7 @@ test('dropped: goes on at the newest entry when the install dropped entries that
   const next = waitFor(second, 'sample', (key, value) => value.n === 5)
   await install.sample({ ...sample({}, requests(50, 2)), n: 5 })
   t.ok(await within(next, 20000), 'it reads the next sample')
-  await second.summarize()
+  await second.summarize(FINAL)
 
   t.alike(seen, [5], 'the newest entry is not counted')
   t.alike(await downloaded(second, install.key), [0, 1, 4, 5])
@@ -829,7 +831,7 @@ test('dropped: goes on at the newest entry when the blind peer cleared the log, 
   const next = waitFor(second, 'sample', (key, value) => value.n === 5)
   await install.sample({ ...sample({}, requests(50, 2)), n: 5 })
   t.ok(await within(next, 20000), 'it reads the next sample')
-  await second.summarize()
+  await second.summarize(FINAL)
 
   t.alike(seen, [5], 'the start is not counted')
   t.alike(await downloaded(second, install.key), [0, 1, 4, 5])
@@ -889,7 +891,7 @@ test('dropped: does not go on while the install is offline, and reads each entry
 
   await install.connect()
   t.ok(await waitUntil(() => seen.length >= 2), 'it reads the entries when the install is back')
-  await second.summarize()
+  await second.summarize(FINAL)
 
   t.alike(seen, [2, 3])
   t.alike((await total(second)).dht.game.requests, { responses: 30, timeouts: 1 }, 'all counted')
@@ -1906,7 +1908,7 @@ test('writers: two collectors with different logs of one total keep the higher c
   await Promise.all(named)
   await two.sample(sample({ game: false }))
   await saved
-  await first.summarize()
+  await first.summarize(FINAL)
   t.is((await total(first)).samples, 2)
 
   const totals = await rows(first.shared)
@@ -2113,7 +2115,7 @@ test('totals: an install counts once, with its last sample', async (t) => {
   })
 
   for (let i = 0; i < 10; i++) await send(0, sample({ game: i < 9 })) // up to entry 11
-  await collector.summarize()
+  await collector.summarize(FINAL)
   t.alike(await total(collector), {
     installs: 1,
     samples: 11,
@@ -2278,7 +2280,7 @@ test('totals: counters go on when the collector restarts', async (t) => {
   const next = waitFor(second, 'sample', (key, value) => value.n === 2)
   await first.installs[0].sample({ ...sample({}, requests(12, 1)), n: 2 })
   await next
-  await second.summarize()
+  await second.summarize(FINAL)
 
   t.alike((await total(second)).dht.game.requests, { responses: 12, timeouts: 1 })
 })
@@ -2343,14 +2345,14 @@ test('totals: one per period of 5 minutes, 1 hour and 1 day', async (t) => {
     dht: { game: { installs, firewalled } }
   })
 
-  await send(0, sample({ game: true }, { time: hour + MINUTE }))
-  await send(0, sample({ game: false }, { time: hour + 20 * MINUTE }))
-  await send(1, sample({ game: true }, { time: hour + 20 * MINUTE }))
+  await send(0, sample({ game: true }, { time: hour + 45 * MINUTE }))
+  await send(0, sample({ game: false }, { time: hour + 55 * MINUTE }))
+  await send(1, sample({ game: true }, { time: hour + 55 * MINUTE }))
   await collector.summarize(day + DAY + MINUTE)
 
   t.is(await run('ls agg/1.0.0/darwin/worker'), '1d/\n1h/\n5m/')
-  t.alike(await total(collector, hour + MINUTE), value(1, 1, 1))
-  t.alike(await total(collector, hour + 20 * MINUTE), value(2, 2, 1))
+  t.alike(await total(collector, hour + 45 * MINUTE), value(1, 1, 1))
+  t.alike(await total(collector, hour + 55 * MINUTE), value(2, 2, 1))
   // Install 0 counts once, with its last sample
   t.alike(await total(collector, hour, HOUR), value(2, 3, 1))
   t.alike(await total(collector, day, DAY), value(2, 3, 1))
@@ -2361,16 +2363,20 @@ test('totals: one per period of 5 minutes, 1 hour and 1 day', async (t) => {
 test('totals: a total of an hour or a day is written one minute after it is over', async (t) => {
   const { collector, send } = await startTotals(t, 1)
   const { hour, day } = pastHour()
+  const time = hour + 50 * MINUTE
 
-  await send(0, sample({ game: true }, { time: hour }))
+  await send(0, sample({ game: true }, { time }))
   await collector.summarize(hour + HOUR + MINUTE - 1)
-  t.ok(await total(collector, hour), '5 minutes')
+  t.ok(await total(collector, time), '5 minutes')
   t.is(await total(collector, hour, HOUR), null, 'not the hour')
 
   await collector.summarize(hour + HOUR + MINUTE)
   t.is((await total(collector, hour, HOUR)).samples, 1, 'the hour')
-  t.is(await total(collector, day, DAY), null, 'not the day')
-  t.is(await repl.run(collector.installs, 'ls dirty'), '1d/', 'the mark of the day stays')
+  // The last hour of a day ends with the day
+  if (hour + HOUR < day + DAY) {
+    t.is(await total(collector, day, DAY), null, 'not the day')
+    t.is(await repl.run(collector.installs, 'ls dirty'), '1d/', 'the mark of the day stays')
+  }
 
   await collector.summarize(day + DAY + MINUTE)
   t.is((await total(collector, day, DAY)).samples, 1, 'the day')
@@ -2395,11 +2401,22 @@ test('totals: cat shows the running total of a day', async (t) => {
 test('totals: a sample is in 5 minutes, an hour and a day', (t) => {
   const time = Date.parse('2026-12-02T10:07:30Z')
   t.is(totals.row(time), '2026-12-02T10:05')
-  t.alike(totals.periods(time), [
+  t.alike(totals.periods(time, time), [
     '5m/2026-12-02T10:05',
     '1h/2026-12-02T10:00',
     '1d/2026-12-02T00:00'
   ])
+  // The grace time is the length of the period, and at least 1 hour
+  const end = Date.parse('2026-12-02T10:10Z')
+  t.is(totals.periods(time, end + HOUR - 1).length, 3, 'the 5 minutes until 1 hour after')
+  t.alike(totals.periods(time, end + HOUR), ['1h/2026-12-02T10:00', '1d/2026-12-02T00:00'])
+  t.alike(totals.periods(time, Date.parse('2026-12-02T12:00Z')), ['1d/2026-12-02T00:00'])
+  t.alike(totals.periods(time, Date.parse('2026-12-04T00:00Z') - 1), ['1d/2026-12-02T00:00'])
+  t.alike(totals.periods(time, Date.parse('2026-12-04T00:00Z')), [], 'too old')
+  t.alike(totals.periods(time, time - 6 * MINUTE), [], 'too far ahead')
+  t.absent(totals.final('5m/2026-12-02T10:05', end + HOUR - 1))
+  t.ok(totals.final('5m/2026-12-02T10:05', end + HOUR))
+  t.ok(totals.final('1d/2026-12-02T00:00', Date.parse('2026-12-04T00:00Z')))
   t.is(totals.rows('5m/2026-12-02T10:05').join(), '2026-12-02T10:05')
   t.is(totals.rows('1h/2026-12-02T10:00').length, 12)
   t.is(totals.rows('1d/2026-12-02T00:00').length, 288)
@@ -2440,9 +2457,10 @@ test('totals: a total is written one time, one minute after its 5 minutes are ov
   t.is(await repl.run(collector.installs, 'ls dirty/5m'), '(empty)', 'the mark is gone')
 })
 
-test('totals: a late sample for a written total is written at the next count step', async (t) => {
+test('totals: a late sample for a written total is written when the grace time is over', async (t) => {
   const { collector, send } = await startTotals(t, 2)
   const now = Date.now()
+  const grace = TIME - (TIME % (5 * MINUTE)) + 5 * MINUTE + HOUR // the end of the grace time
   const { length } = collector.shared.autobee.local
 
   await send(0, sample({ game: true }))
@@ -2454,9 +2472,17 @@ test('totals: a late sample for a written total is written at the next count ste
   await send(1, sample({ game: true }))
   await collector.summarize(now)
 
-  t.is((await total(collector)).samples, 2)
+  t.is((await total(collector)).samples, 1, 'counted one time')
   t.is(await total(collector, now), null, 'the running total is not written')
-  t.is(collector.shared.autobee.local.length, length + 2, 'a second entry')
+  t.is(collector.shared.autobee.local.length, length + 1, 'no second entry')
+  const marks = await repl.run(collector.installs, 'ls dirty/5m')
+  t.ok(marks.startsWith(bucketName(TIME) + '/'), 'the mark stays')
+
+  await collector.summarize(grace - 1)
+  t.is((await total(collector)).samples, 1, 'not before the grace time is over')
+
+  await collector.summarize(grace)
+  t.is((await total(collector)).samples, 2, 'counted one more time')
 })
 
 test('totals: one count step writes its totals in one entry', async (t) => {
@@ -2492,22 +2518,22 @@ test('totals: a count step with more than 250 totals writes them in several entr
   t.is(await repl.run(collector.installs, 'ls dirty/5m'), '(empty)')
 })
 
-test('totals: a late sample corrects its total, up to 24 hours', async (t) => {
-  const { collector, send } = await startTotals(t, 2)
-  const late = Date.now() - 23 * HOUR
+test('totals: a late sample counts only in the totals whose grace time is not over', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const now = Date.now()
+  const late = now - 2 * HOUR - 10 * MINUTE // its 5 minutes and its hour have no grace time left
+  const today = now - (now % DAY)
+  const skipped = waitFor(collector, 'skip', () => true)
 
   await send(0, sample({ game: true }, { time: late }))
   await collector.summarize()
-  t.is((await total(collector, late)).installs, 1)
+  t.is(await total(collector, late), null, 'not in its 5 minutes')
+  t.is(await total(collector, late, HOUR), null, 'not in its hour')
+  t.is(await repl.run(collector.installs, 'ls dirty'), '1d/', 'in its day')
 
-  await send(1, sample({ game: true }, { time: late }))
-  await collector.summarize()
-  t.is((await total(collector, late)).installs, 2)
-
-  const tooLate = Date.now() - 25 * HOUR
-  await send(1, sample({ game: true }, { time: tooLate }))
-  await collector.summarize()
-  t.is(await total(collector, tooLate), null, 'too late')
+  // The day before yesterday: the grace time of its day ended at midnight
+  await send(0, sample({ game: true }, { time: today - DAY - MINUTE }))
+  t.alike((await skipped).slice(1), ['too old or too far ahead'])
 })
 
 test('totals: a late sample raises the count, and the new total replaces the row', async (t) => {
@@ -2522,7 +2548,7 @@ test('totals: a late sample raises the count, and the new total replaces the row
   })
 
   await send(1, sample({ game: false }))
-  await collector.summarize()
+  await collector.summarize(FINAL)
   t.alike(await rows(collector.shared), {
     [path]: row(2, { installs: 2, samples: 2, ...game(2, 1) })
   })
@@ -2590,7 +2616,7 @@ test('totals: says why a sample does not count', async (t) => {
   await send(0, { ...good, process: undefined })
   await send(0, { ...good, dht: { game: { firewalled: 'yes' } } })
   await send(0, { ...good, dht: { game: { requests: { timeouts: 4 } } } })
-  await send(0, { ...good, time: Date.now() - 25 * HOUR })
+  await send(0, { ...good, time: Date.now() - 3 * DAY })
   await send(0, { ...good, time: Date.now() + HOUR })
 
   t.alike(reasons, [
@@ -2690,7 +2716,7 @@ test('totals: are in the shared database, and nothing else is', async (t) => {
 test('totals: a total that is counted again stays the same', async (t) => {
   const { collector, send } = await startTotals(t, 1)
   await send(0, sample({}, requests(10, 2)))
-  await collector.summarize()
+  await collector.summarize(FINAL)
   const before = await rows(collector.shared)
   const { length } = collector.shared.autobee.local
 
@@ -2698,7 +2724,7 @@ test('totals: a total that is counted again stays the same', async (t) => {
   const batch = collector.installs.write()
   batch.tryPut(b4a.from(`dirty/5m/${bucketName(TIME)}/1.0.0/darwin/worker`), b4a.from('true'))
   await batch.flush()
-  await collector.summarize()
+  await collector.summarize(FINAL)
 
   t.is(Object.keys(before).length, 1)
   t.alike(await rows(collector.shared), before)
@@ -2711,7 +2737,7 @@ test('totals: a restart before the mark is deleted gives the same row', async (t
   t.teardown(() => store.close())
   const first = await startTotals(t, 1, { store })
   await first.send(0, sample({}, requests(10, 2)))
-  await first.collector.summarize()
+  await first.collector.summarize(FINAL)
   const before = await rows(first.collector.shared)
   const { length } = first.collector.shared.autobee.local
 
@@ -2722,7 +2748,7 @@ test('totals: a restart before the mark is deleted gives the same row', async (t
   await first.collector.close()
 
   const second = await startCollector(t, first.net, { store })
-  await second.summarize()
+  await second.summarize(FINAL)
 
   t.is(Object.keys(before).length, 1)
   t.alike(await rows(second.shared), before)
@@ -2744,14 +2770,14 @@ test('totals: a crash before the marks are deleted gives the same rows, and no s
     ++writes === 1
       ? write.call(collector.installs)
       : { tryDelete() {}, flush: () => Promise.reject(new Error('crash')) }
-  await t.exception(collector.summarize(), /crash/)
+  await t.exception(collector.summarize(FINAL), /crash/)
   collector.installs.write = write
 
   const before = await rows(collector.shared)
   t.is(Object.keys(before).length, 2, 'the totals are written')
   t.is(await repl.run(collector.installs, 'ls dirty/5m'), bucketName(TIME) + '/', 'the marks stay')
 
-  await collector.summarize()
+  await collector.summarize(FINAL)
   t.alike(await rows(collector.shared), before)
   t.is(collector.shared.autobee.local.length, length + 1, 'no second entry')
   t.is(await repl.run(collector.installs, 'ls dirty/5m'), '(empty)')
@@ -2790,7 +2816,7 @@ test('totals: rm removes them from the shared database', async (t) => {
   t.ok((await run('ls inst')).endsWith('/'), 'the second database')
 
   // The total of the hour, and of the day if it is over
-  t.ok(/^removed [23] rows$/.test(await run('rm -r agg')))
+  t.ok(/^removed [123] rows?$/.test(await run('rm -r agg')))
   t.is(await total(collector), null)
   t.is(await total(collector, TIME, HOUR), null)
   t.absent((await run('ls')).includes('agg/'))
@@ -3602,7 +3628,7 @@ test('reader: says when the collector changes a total', async (t) => {
   })
 
   await send(0, sample({ game: false }))
-  await collector.summarize()
+  await collector.summarize(FINAL)
   const changed = await rows(collector.shared)
   t.unlike(changed, totals)
 
@@ -3675,7 +3701,7 @@ test('reader: gets the totals from the collector when the token has no blind pee
   const saved = waitFor(collector, 'sample', (key, value) => value.n === 2)
   await install.sample({ ...sample({ game: false }), n: 2 })
   await saved
-  await collector.summarize()
+  await collector.summarize(FINAL)
   const changed = await rows(collector.shared)
   t.unlike(changed, totals)
 
@@ -3701,7 +3727,7 @@ test('reader: finds the collector again after it restarts with a new key', async
   await install.sample({ ...sample({ game: false }), n: 2 })
   await install.connect()
   await saved
-  await second.summarize()
+  await second.summarize(FINAL)
   const changed = await rows(second.shared)
   t.unlike(changed, totals)
 
@@ -3912,7 +3938,7 @@ test('class: read-only, reads the totals of a collector and says when they chang
   let updates = 0
   main.on('update', () => updates++)
   await send(0, sample({ game: false }))
-  await collector.summarize()
+  await collector.summarize(FINAL)
   t.ok(await waitForRows(main, await rows(collector.shared)), 'the new total')
   t.ok(updates > 0, 'update')
 
@@ -4113,12 +4139,11 @@ function bucketName(time, length = 5 * MINUTE) {
   return new Date(time - (time % length)).toISOString().slice(0, 16)
 }
 
-// The start of an hour that is over, and of its day. Not the last hour of the
-// day, so the hour is over before the day.
+// The start of the hour before this one, and of its day. Its grace time is not
+// over, nor the grace time of its last 5 minutes.
 function pastHour() {
-  let hour = Date.now() - 3 * HOUR
-  hour -= hour % HOUR
-  if (new Date(hour).getUTCHours() === 23) hour -= HOUR
+  const now = Date.now()
+  const hour = now - (now % HOUR) - HOUR
   return { hour, day: hour - (hour % DAY) }
 }
 
