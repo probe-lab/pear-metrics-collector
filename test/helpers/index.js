@@ -50,7 +50,7 @@ module.exports = {
   getLength,
   downloaded,
   bucketName,
-  pastHour,
+  twoPeriods,
   createBee,
   createShared,
   createReader,
@@ -190,12 +190,18 @@ function bucketName(time, length = 5 * MINUTE) {
   return new Date(time - (time % length)).toISOString().slice(0, 16)
 }
 
-// The start of the hour before this one, and of its day. Its grace time is not
-// over, nor the grace time of its last 5 minutes.
-function pastHour() {
+// Two times in one hour, in two periods of 5 minutes that follow each other,
+// with the start of their hour and of their day. A sample of each time counts
+// at any time of the clock: no grace time is over, and no time is more than 5
+// minutes ahead. `first` is not in the last 5 minutes of the hour.
+function twoPeriods() {
   const now = Date.now()
-  const hour = now - (now % HOUR) - HOUR
-  return { hour, day: hour - (hour % DAY) }
+  const current = now - (now % (5 * MINUTE))
+  // The 5 minutes before the ones that run. At the start of an hour they are
+  // in the hour before, so the two times are the ones that run and the next.
+  const first = current % HOUR === 0 ? current : current - 5 * MINUTE
+  const hour = first - (first % HOUR)
+  return { first, second: first + 5 * MINUTE, hour, day: hour - (hour % DAY) }
 }
 
 async function createBee(t, rows) {

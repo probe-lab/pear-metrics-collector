@@ -18,7 +18,7 @@ const {
   sample,
   total,
   bucketName,
-  pastHour,
+  twoPeriods,
   createReader,
   createBlindPeerReader,
   connect,
@@ -282,7 +282,7 @@ test('totals: one per version, platform, process and 5 minutes', async (t) => {
 
 test('totals: one per period of 5 minutes, 1 hour and 1 day', async (t) => {
   const { collector, send } = await startTotals(t, 2)
-  const { hour, day } = pastHour()
+  const { first, second, hour, day } = twoPeriods()
   const run = (line) => repl.run(collector.shared.bee, line)
   const value = (installs, samples, firewalled) => ({
     installs,
@@ -290,14 +290,14 @@ test('totals: one per period of 5 minutes, 1 hour and 1 day', async (t) => {
     dht: { game: { installs, firewalled } }
   })
 
-  await send(0, sample({ game: true }, { time: hour + 45 * MINUTE }))
-  await send(0, sample({ game: false }, { time: hour + 55 * MINUTE }))
-  await send(1, sample({ game: true }, { time: hour + 55 * MINUTE }))
+  await send(0, sample({ game: true }, { time: first }))
+  await send(0, sample({ game: false }, { time: second }))
+  await send(1, sample({ game: true }, { time: second }))
   await collector.summarize(day + DAY + MINUTE)
 
   t.is(await run('ls agg/1.0.0/darwin/worker'), '1d/\n1h/\n5m/')
-  t.alike(await total(collector, hour + 45 * MINUTE), value(1, 1, 1))
-  t.alike(await total(collector, hour + 55 * MINUTE), value(2, 2, 1))
+  t.alike(await total(collector, first), value(1, 1, 1))
+  t.alike(await total(collector, second), value(2, 2, 1))
   // Install 0 counts once, with its last sample
   t.alike(await total(collector, hour, HOUR), value(2, 3, 1))
   t.alike(await total(collector, day, DAY), value(2, 3, 1))
@@ -307,8 +307,8 @@ test('totals: one per period of 5 minutes, 1 hour and 1 day', async (t) => {
 
 test('totals: a total of an hour or a day is written one minute after it is over', async (t) => {
   const { collector, send } = await startTotals(t, 1)
-  const { hour, day } = pastHour()
-  const time = hour + 50 * MINUTE
+  // Not in the last 5 minutes of the hour: those are over with the hour
+  const { first: time, hour, day } = twoPeriods()
 
   await send(0, sample({ game: true }, { time }))
   await collector.summarize(hour + HOUR + MINUTE - 1)
@@ -484,10 +484,12 @@ test('totals: a late sample counts only in the totals whose grace time is not ov
   const skipped = waitFor(collector, 'skip', () => true)
 
   await send(0, sample({ game: true }, { time: late }))
+  // Before the count step: early in a day, the late sample is in the day
+  // before, which is over, so the count step takes its mark
+  t.is(await repl.run(collector.installs, 'ls dirty'), '1d/', 'in its day')
   await collector.summarize()
   t.is(await total(collector, late), null, 'not in its 5 minutes')
   t.is(await total(collector, late, HOUR), null, 'not in its hour')
-  t.is(await repl.run(collector.installs, 'ls dirty'), '1d/', 'in its day')
 
   // The day before yesterday: the grace time of its day ended at midnight
   await send(0, sample({ game: true }, { time: today - DAY - MINUTE }))
