@@ -91,7 +91,7 @@ test('read token: reads the totals of the collector with the same store', async 
   const store = new Corestore(await tmp(t))
   t.teardown(() => store.close())
 
-  // As --init does it: before the collector runs for the first time
+  // As init does it: before the collector runs for the first time
   const token = await Collector.readToken(store, net.token)
   t.alike(ReadToken.decode(token).blindPeers, net.fields.blindPeers)
 

@@ -38,9 +38,9 @@ async function main() {
   console.log(`Network:    ${testnet ? bootstrap : 'public DHT'}`)
   if (blindPeer) console.log(`Blind peer: ${blindPeerKey}`)
   console.log('\nIn a second terminal, create the keys, then start the collector:\n')
-  console.log(`  npm start -- --storage /tmp/collector --init${init}`)
+  console.log(`  bare bin.mjs init --storage /tmp/collector${init}`)
   console.log(`  npm start -- --storage /tmp/collector${network}`)
-  console.log('\nIn a third terminal, start an install with the metrics token from --init:\n')
+  console.log('\nIn a third terminal, start an install with the metrics token from init:\n')
   console.log(
     `  npm run dev:install -- <metrics token>${testnet ? ' ' + bootstrap : ''}${blindPeer ? '' : ' --direct'}`
   )
