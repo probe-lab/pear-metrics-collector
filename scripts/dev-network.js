@@ -34,11 +34,13 @@ async function main() {
   const blindPeerKey = blindPeer && IdEnc.encode(blindPeer.publicKey)
   const init = blindPeer ? ` --blind-peer ${blindPeerKey}` : ''
   const network = testnet ? ` --bootstrap ${bootstrap}` : ''
+  // Without --config, init writes the token to the pear.json of this repository
+  const config = testnet ? '/tmp/collector/pear.json' : '../snake/pear.json'
 
   console.log(`Network:    ${testnet ? bootstrap : 'public DHT'}`)
   if (blindPeer) console.log(`Blind peer: ${blindPeerKey}`)
   console.log('\nIn a second terminal, create the keys, then start the collector:\n')
-  console.log(`  bare bin.mjs init --storage /tmp/collector${init}`)
+  console.log(`  bare bin.mjs init --storage /tmp/collector --config ${config}${init}`)
   console.log(`  npm start -- --storage /tmp/collector${network}`)
   console.log('\nIn a third terminal, start an install with the metrics token from init:\n')
   console.log(
@@ -46,6 +48,6 @@ async function main() {
   )
   if (testnet) return
 
-  console.log('\nOr put the metrics token in metrics.token in the package.json of snake, then:\n')
+  console.log('\nOr start snake, which reads the metrics token from its pear.json:\n')
   console.log('  npm install --install-links && npm start')
 }
