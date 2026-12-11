@@ -12,8 +12,11 @@ const cmd = command(
   summary(pkg.description),
   command(
     'init',
-    summary('Create the keys for a new app and print its tokens'),
+    summary(
+      'Create the keys for a new app, write its metrics token to pear.json, print its tokens'
+    ),
     flag('--storage <dir>', 'custom storage directory'),
+    flag('--config <path>', 'pear.json to write the metrics token to (default: ./pear.json)'),
     flag('--public', 'everyone with the metrics token can read the samples'),
     flag('--blind-peer <key>', 'blind peer key, can be given more than once').multiple(),
     init
