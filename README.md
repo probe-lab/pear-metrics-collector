@@ -289,12 +289,15 @@ The path is `agg/<version>/<platform>/<process>/<length>/<period>`. The collecto
 
 Each metric has a type (see `lib/metrics.js`):
 
-| Type      | Example                        | Total                                           |
-| --------- | ------------------------------ | ----------------------------------------------- |
-| `counter` | connections, punches, requests | How often it occurred in the period             |
-| `flag`    | firewalled                     | The number of installs that last said yes       |
-| `state`   | NAT type                       | The number of installs that last had each value |
-| `gauge`   | event loop lag                 | The p50 and the p99 over the installs           |
+| Type       | Example                        | Total                                           |
+| ---------- | ------------------------------ | ----------------------------------------------- |
+| `counter`  | connections, punches, requests | How often it occurred in the period             |
+| `flag`     | firewalled                     | The number of installs that last said yes       |
+| `state`    | NAT type                       | The number of installs that last had each value |
+| `gauge`    | event loop lag                 | The p50 and the p99 over the installs           |
+| `counters` | the app counters, in `app`     | Like `counter`, for each name and label value   |
+
+The app counters are the counters that the app defines with pear-metrics, such as `games_ended_total`. Their total has the same form as in the sample: `"app": { "games_ended_total": { "result": { "win": 12, "loss": 9 } } }`. Installs choose these names, so a total has each name and label value that an install sent.
 
 A sample has the p50 and the p99 of its event loop lag. For each install, the collector takes the median of its p50 values and its largest p99 value. Thus `loopLag.p99.p50` is the p50 over the installs of the largest p99. With fewer than 100 installs, the p99 over the installs is the largest value.
 
