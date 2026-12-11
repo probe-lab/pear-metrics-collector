@@ -1,7 +1,7 @@
 // The subcommands of the terminal app. bin.mjs defines them with paparam and
 // gives each function the parsed command. A function throws if it cannot
 // start. collect prints the errors of the running collector itself.
-const { persistent } = require('bare-storage')
+const fs = require('bare-fs')
 const process = require('bare-process')
 const os = require('bare-os')
 const tty = require('bare-tty')
@@ -99,10 +99,16 @@ exports.collect = async function collect({ flags }) {
   }
 }
 
-// The storage directory: --storage, or the default of the app
+// The storage directory: --storage, or ~/.pear/metrics/<name> with the name
+// from package.json in the current folder, the project folder of the app
 function storageDir(flags) {
   if (flags.storage) return flags.storage
-  return isDev ? path.join(os.tmpdir(), 'pear', appName) : path.join(persistent(), appName)
+
+  const file = path.join(os.cwd(), 'package.json')
+  const { name } = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
+  if (!name) throw new Error('no package.json with a name in this folder: give --storage <dir>')
+
+  return path.join(os.homedir(), '.pear', 'metrics', name)
 }
 
 function printTokens(dir) {
