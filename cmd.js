@@ -20,15 +20,27 @@ const isDev = path.basename(Bare.argv[0]) === (isWindows ? 'bare.exe' : 'bare')
 
 let prompting = false
 
-// Creates the keys for a new app and prints its tokens
+// Creates the keys for a new app, writes its metrics token to pear.json and
+// prints its tokens. pear.json is public: the other tokens never go there.
 exports.init = async function init({ flags }) {
   const dir = storageDir(flags)
+  const file = flags.config || 'pear.json'
+  const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
+
+  // Before the keys are made, so a refused init leaves no keys
+  if (config.metrics && config.metrics.token) {
+    throw new Error(`${file} already has a metrics token`)
+  }
   if (Keys.has(dir)) throw new Error(`${dir} already has keys`)
 
   const blindPeers = (flags.blindPeer || []).map((key) => IdEnc.decode(key))
   const keys = Keys.create(blindPeers, !flags.public)
   Keys.save(dir, { ...keys, readToken: await createShared(dir, keys.token) })
   console.log(`Keys saved in ${dir}.`)
+
+  config.metrics = { ...config.metrics, token: keys.token }
+  fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n')
+  console.log(`Metrics token saved in ${file}.`)
 
   printTokens(dir)
 }
