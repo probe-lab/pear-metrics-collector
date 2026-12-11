@@ -67,10 +67,10 @@ test('keys: save never overwrites keys', async (t) => {
   t.alike(Keys.load(dir), keys, 'old keys kept')
 })
 
-test('keys: load without keys says to run --init', async (t) => {
+test('keys: load without keys says to run init', async (t) => {
   const dir = await tmp(t)
 
-  t.exception(() => Keys.load(dir), /--init/)
+  t.exception(() => Keys.load(dir), /run init first/)
 })
 
 test('keys: create makes a token with no blind peer', (t) => {

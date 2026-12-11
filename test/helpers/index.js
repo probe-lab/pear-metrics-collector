@@ -80,7 +80,7 @@ module.exports = {
   waitFor
 }
 
-// Keys as --init saves them
+// Keys as init saves them
 function createKeys(sealed) {
   const keys = Keys.create([crypto.randomBytes(32)], sealed)
   return { ...keys, readToken: ReadToken.encode(readTokenFields(1)) }
@@ -563,7 +563,7 @@ async function startCollector(
     t.teardown(() => store.close())
   }
 
-  // As --init does it, in the store of the first collector
+  // As init does it, in the store of the first collector
   if (net.readToken === null) net.readToken = await Collector.readToken(store, net.token)
 
   const swarm = new Hyperswarm({ bootstrap: net.bootstrap })

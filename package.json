@@ -11,7 +11,7 @@
     "format": "prettier . --write",
     "test": "brittle-bare test/*.js",
     "lint": "prettier . --check && lunte",
-    "start": "bare bin.mjs --no-updates",
+    "start": "bare bin.mjs collect --no-updates",
     "make": "node scripts/make.js",
     "make:darwin-arm64": "bare-build --standalone --host darwin-arm64 --out ./out/darwin-arm64 bin.mjs",
     "make:darwin-x64": "bare-build --standalone --host darwin-x64 --out ./out/darwin-x64 bin.mjs",
