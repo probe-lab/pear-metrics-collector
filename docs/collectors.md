@@ -4,7 +4,7 @@ This document explains the keys of an app and how collectors share the install l
 
 ## Keys and tokens
 
-`--init` saves three fields in `collector.json`:
+`init` saves three fields in `collector.json`:
 
 | Field                | What it holds                                                                                              |
 | -------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -12,7 +12,7 @@ This document explains the keys of an app and how collectors share the install l
 | `collectorSecretKey` | The secret half of the collector key pair, as hex                                                          |
 | `readToken`          | The read token: the key of the shared database, the key that decrypts it and the blind peers               |
 
-The metrics token is in each copy of the app. The DHT topic of the app is made from its referrer key. The blind peers keep the install logs under the same key.
+The metrics token is in each copy of the app, in `pear.json`. The DHT topic of the app is made from its referrer key. The blind peers keep the install logs under the same key.
 
 The collector secret key unseals the samples in the sealed scenario. It also lets a collector into the session of the writers, in the two scenarios. In the sealed scenario, it also lets a collector into the session of the collectors.
 
@@ -39,7 +39,7 @@ In the sealed scenario, a collector gives its list of logs only to collectors wi
 
 ## Writers
 
-The shared database is in the store of the first collector, which ran `--init`. That collector is the first writer. Each other collector must become a writer before it can write totals:
+The shared database is in the store of the first collector, which ran `init`. That collector is the first writer. Each other collector must become a writer before it can write totals:
 
 1. The new collector opens the shared database with the key from the read token.
 2. It names its own log of the shared database to each collector in the session of the writers.

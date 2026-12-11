@@ -15,7 +15,7 @@ const cmd = command(
     summary(
       'Create the keys for a new app, write its metrics token to pear.json, print its tokens'
     ),
-    flag('--storage <dir>', 'custom storage directory'),
+    flag('--storage <dir>', 'storage directory (default: ~/.pear/metrics/<name>)'),
     flag('--config <path>', 'pear.json to write the metrics token to (default: ./pear.json)'),
     flag('--public', 'everyone with the metrics token can read the samples'),
     flag('--blind-peer <key>', 'blind peer key, can be given more than once').multiple(),
@@ -24,13 +24,13 @@ const cmd = command(
   command(
     'tokens',
     summary('Print the tokens again'),
-    flag('--storage <dir>', 'custom storage directory'),
+    flag('--storage <dir>', 'storage directory (default: ~/.pear/metrics/<name>)'),
     tokens
   ),
   command(
     'collect',
     summary('Run the collector'),
-    flag('--storage <dir>', 'custom storage directory'),
+    flag('--storage <dir>', 'storage directory (default: ~/.pear/metrics/<name>)'),
     flag('--no-updates', 'disable OTA updates for this run'),
     flag('--bootstrap <nodes>', 'DHT bootstrap nodes as host:port,host:port (for a test network)'),
     flag('--port <port>', 'UDP port of the DHT node, to open it in a firewall (default: random)'),

@@ -34,7 +34,7 @@ It is built on the [hello-pear-bare] template:
   - [Add a collector](#add-a-collector)
 - [Usage](#usage)
   - [Start the collector](#start-the-collector)
-  - [Options](#options)
+  - [Commands and options](#commands-and-options)
   - [Run it on a server](#run-it-on-a-server)
   - [Terminal commands](#terminal-commands)
   - [Read the totals](#read-the-totals)
@@ -85,23 +85,31 @@ All collectors of the app write to the same shared database. The collectors find
 
 ## Setup
 
+The examples run `pear-metrics-collector`, the standalone executable from `npm run make` or from [Installing Distributables](#installing-distributables). In a clone of this repository, run `bare bin.mjs` in its place (see [Start](#start)).
+
 ### Create the keys
 
-Create the keys for a new app one time. This makes the shared database, saves the keys in `collector.json` in the storage directory and prints two tokens:
+Create the keys for a new app one time. Run `init` in the project folder of the app, the folder with its `package.json` and `pear.json`:
 
 ```sh
-npm start -- --storage ./collector --init --blind-peer <blind peer key>
+pear-metrics-collector init --blind-peer <blind peer key>
 ```
 
-| Token         | Goes to    | Gives                                                             |
-| ------------- | ---------- | ----------------------------------------------------------------- |
-| Metrics token | The app    | What an install needs to send its samples                         |
-| Read token    | Dashboards | Read access to the totals. You cannot take it back from a holder. |
+`init` makes the shared database and saves the keys in `collector.json` in the storage directory. It writes the metrics token to `metrics.token` in `pear.json`, and prints two tokens:
+
+| Token         | Goes to                 | Gives                                                             |
+| ------------- | ----------------------- | ----------------------------------------------------------------- |
+| Metrics token | The app, in `pear.json` | What an install needs to send its samples                         |
+| Read token    | Dashboards              | Read access to the totals. You cannot take it back from a holder. |
+
+The app reads the metrics token from `pear.json` and gives it to [pear-metrics]. Only the metrics token goes into `pear.json`: the file is in the staged drive of the app, so each peer of the app can read it. The read token and the collector secret key stay in `collector.json`.
+
+`init` keeps the other fields of `pear.json`, and makes the file if there is none. To write to a different file, give `--config <path>`. `init` refuses a `pear.json` that has a metrics token, and a storage directory that has keys.
 
 You can give `--blind-peer` more than one time. You can also leave it out:
 
 ```sh
-npm start -- --storage ./collector --init
+pear-metrics-collector init
 ```
 
 Without a blind peer, installs give their logs only to the collectors that are online. A dashboard then gets new totals only while a collector is online.
@@ -109,17 +117,17 @@ Without a blind peer, installs give their logs only to the collectors that are o
 To print the two tokens again, run:
 
 ```sh
-npm start -- --storage ./collector --tokens
+pear-metrics-collector tokens
 ```
 
 `collector.json` holds the collector secret key. Keep the file private. Only the owner of the file can read it.
 
 ### Choose a scenario
 
-The metrics token sets one of two scenarios. Without `--public`, the scenario is sealed. To make a public metrics token, add `--public` to `--init`:
+The metrics token sets one of two scenarios. Without `--public`, the scenario is sealed. To make a public metrics token, add `--public` to `init`:
 
 ```sh
-npm start -- --storage ./collector --init --public --blind-peer <blind peer key>
+pear-metrics-collector init --public --blind-peer <blind peer key>
 ```
 
 |                                            | Sealed (default)                    | Public                              |
@@ -129,15 +137,15 @@ npm start -- --storage ./collector --init --public --blind-peer <blind peer key>
 | Who gets the list of logs from a collector | Collectors with the same secret key | Each holder of the metrics token    |
 | Who writes the totals                      | Collectors with the same secret key | Collectors with the same secret key |
 
-`--init` and `--tokens` print the scenario. The shared database is encrypted in the two scenarios.
+`init` and `tokens` print the scenario. The shared database is encrypted in the two scenarios.
 
-Each copy of the app has the metrics token. To change the scenario, you must make new keys and release a new version of the app. The collector refuses a second `--init` in the same storage directory.
+Each copy of the app has the metrics token. To change the scenario, you must make new keys and release a new version of the app. For new keys, remove `metrics.token` from `pear.json` and give `init` a new storage directory.
 
 In the public scenario, the app must tell its users that each holder of the metrics token can read their samples. Such a holder can also count totals from them.
 
 ### Storage directory
 
-`--storage` sets the storage directory. Without it, `npm start` uses `pear/pear-metrics-collector` in the temporary directory of the system. A standalone build uses the persistent storage directory of the system. Give `--storage` to keep the data after a restart of the machine.
+`--storage` sets the storage directory. The default is `~/.pear/metrics/<name>`, with the `name` from the `package.json` in the current folder. Thus each app has its own directory when you run the commands in its project folder. In a folder with no `package.json`, or a `package.json` with no `name`, give `--storage`.
 
 The storage directory holds:
 
@@ -162,16 +170,16 @@ You can run more than one collector for one app. An install connects to three co
 2. Copy `collector.json` from the first collector:
 
    ```sh
-   cp ./collector/collector.json ./collector-2/
+   cp ~/.pear/metrics/<name>/collector.json ./collector-2/
    ```
 
 3. Start the new collector:
 
    ```sh
-   npm start -- --storage ./collector-2
+   pear-metrics-collector collect --storage ./collector-2
    ```
 
-Copy only `collector.json`, not the other data of the storage directory. Do not run `--init` again, because that makes keys for a new app.
+Copy only `collector.json`, not the other data of the storage directory. Do not run `init` again, because that makes keys for a new app.
 
 A new collector cannot write to the shared database at once. A collector that can write must be online and add it as a writer. Until then, the new collector reads samples and keeps them, and it writes their totals later. [docs/collectors.md](docs/collectors.md) explains how the collectors work together.
 
@@ -179,8 +187,10 @@ A new collector cannot write to the shared database at once. A collector that ca
 
 ### Start the collector
 
+In the project folder of the app, run:
+
 ```sh
-npm start -- --storage ./collector
+pear-metrics-collector collect
 ```
 
 It prints one line for each event:
@@ -196,20 +206,27 @@ It prints one line for each event:
 
 To stop the collector, push Ctrl+C.
 
-### Options
+### Commands and options
 
-| Option                   | Default                                     | What it does                                                                        |
-| ------------------------ | ------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `--storage <dir>`        | See [Storage directory](#storage-directory) | Sets the storage directory                                                          |
-| `--init`                 |                                             | Makes the keys for a new app, prints the tokens and stops                           |
-| `--public`               |                                             | With `--init`: makes a public metrics token                                         |
-| `--blind-peer <key>`     | No blind peer                               | With `--init`: adds a blind peer to the tokens. You can give it more than one time. |
-| `--tokens`               |                                             | Prints the tokens again and stops                                                   |
-| `--bootstrap <nodes>`    | The public DHT                              | Sets the DHT bootstrap nodes, as `host:port,host:port`, for a test network          |
-| `--port <port>`          | A random port                               | Sets the UDP port of the DHT node. See [Run it on a server](#run-it-on-a-server)    |
-| `--max-outage <minutes>` | 60                                          | After an outage up to this time, the collector reads the samples that it missed     |
-| `--retention <days>`     | 7                                           | Sets the time to keep each entry of an install log                                  |
-| `--no-updates`           | `npm start` gives it                        | Disables the OTA updates for this run                                               |
+| Command   | What it does                                                                                       |
+| --------- | -------------------------------------------------------------------------------------------------- |
+| `init`    | Makes the keys for a new app, writes the metrics token to `pear.json`, prints the tokens and stops |
+| `tokens`  | Prints the tokens again and stops                                                                  |
+| `collect` | Runs the collector                                                                                 |
+
+Without a command, `pear-metrics-collector` prints the help.
+
+| Option                   | Command   | Default                  | What it does                                                                     |
+| ------------------------ | --------- | ------------------------ | -------------------------------------------------------------------------------- |
+| `--storage <dir>`        | All       | `~/.pear/metrics/<name>` | Sets the storage directory. See [Storage directory](#storage-directory)          |
+| `--config <path>`        | `init`    | `./pear.json`            | Sets the file to write the metrics token to                                      |
+| `--public`               | `init`    |                          | Makes a public metrics token                                                     |
+| `--blind-peer <key>`     | `init`    | No blind peer            | Adds a blind peer to the tokens. You can give it more than one time.             |
+| `--bootstrap <nodes>`    | `collect` | The public DHT           | Sets the DHT bootstrap nodes, as `host:port,host:port`, for a test network       |
+| `--port <port>`          | `collect` | A random port            | Sets the UDP port of the DHT node. See [Run it on a server](#run-it-on-a-server) |
+| `--max-outage <minutes>` | `collect` | 60                       | After an outage up to this time, the collector reads the samples that it missed  |
+| `--retention <days>`     | `collect` | 7                        | Sets the time to keep each entry of an install log                               |
+| `--no-updates`           | `collect` | `npm start` gives it     | Disables the OTA updates for this run                                            |
 
 [docs/install-logs.md](docs/install-logs.md) explains `--max-outage` and `--retention`.
 
@@ -217,10 +234,10 @@ To stop the collector, push Ctrl+C.
 
 On a server with a public IP address, installs can connect to the collector directly. Behind a firewall or a NAT, each connection needs a hole punch. A hole punch takes longer, and it fails when the install and the collector are both behind a NAT that changes the port for each connection. An install that cannot connect still sends its samples through the blind peers.
 
-Without `--port`, the DHT node of the collector takes a random UDP port at each start. Give the collector a fixed port, and open that port for incoming UDP in the firewall of the server:
+Without `--port`, the DHT node of the collector takes a random UDP port at each start. Give the collector a fixed port, and open that port for incoming UDP in the firewall of the server. A server has no project folder of the app, so also give `--storage` with a copy of `collector.json` (see [Add a collector](#add-a-collector)):
 
 ```sh
-npm start -- --storage ./collector --port 49737
+pear-metrics-collector collect --storage ./collector --port 49737
 ```
 
 If the port is not free, the collector prints an error and stops.
@@ -304,7 +321,7 @@ An install counts one time in a total. Do not add up the installs of more than o
 
 ### Try it locally
 
-`npm run dev:network` starts a test network and a blind peer on this machine. It prints the commands to run next. `npm run dev:install -- <metrics token> <bootstrap>` starts a fake install that sends a sample each 5 seconds. To try the public scenario, add `--public` to the `--init` command.
+`npm run dev:network` starts a test network and a blind peer on this machine. It prints the commands to run next. `npm run dev:install -- <metrics token> <bootstrap>` starts a fake install that sends a sample each 5 seconds. To try the public scenario, add `--public` to the `init` command.
 
 To try a collector without a blind peer, run `npm run dev:network -- --no-blind-peer`. This starts only the test network. Then add `--direct` at the end of the command for the fake install. With `--direct`, the fake install looks up the topic and connects to the collectors that it finds. With a blind peer, `--direct` makes the fake install send on the two paths.
 
@@ -360,7 +377,7 @@ A read-only collector joins no topic and announces nothing. It connects to the b
 
 `pending()` gives each total that waits for the count step, as `{ key, value }`, counted from the sample rows. `key` is the key of the row in the shared database. A collector that is not a writer yet keeps these totals until a writer adds it, so a dashboard can show them before then. They have only the samples that this collector read. `pending({ running })` lists only the periods that run of the lengths in `running`, such as `['5m', '1h']`. The total of the day that runs is the slowest to count: it reads all sample rows of the day.
 
-`Collector.readToken(store, token)` makes the shared database of a new app in the store of its first collector, and returns the read token. `--init` uses it.
+`Collector.readToken(store, token)` makes the shared database of a new app in the store of its first collector, and returns the read token. `init` uses it.
 
 ## Behavior
 
@@ -370,7 +387,7 @@ The collector writes to three places: the local database, the shared database an
 
 | Data                                         | Where                 | Written                                                           | Removed                                                                                   |
 | -------------------------------------------- | --------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `collector.json`                             | The storage directory | At `--init`                                                       | Never                                                                                     |
+| `collector.json`                             | The storage directory | At `init`                                                         | Never                                                                                     |
 | `inst/<log key>/info`                        | The local database    | When the collector accepts a log                                  | With `rm`                                                                                 |
 | `inst/<log key>/latest`                      | The local database    | For each sample that the collector reads                          | With `rm`                                                                                 |
 | `samples/<period>/<group>/<log key>/<entry>` | The local database    | For each sample that counts                                       | At the count, 1 day after the end of its day                                              |
@@ -444,7 +461,15 @@ Start app in development mode:
 npm start
 ```
 
-By default this repo starts with `--no-updates` in development to avoid local dev binaries being swapped while you iterate.
+`npm start` runs `bare bin.mjs collect --no-updates`, to avoid local dev binaries being swapped while you iterate.
+
+To run `init` or `tokens`, run `bare bin.mjs` with the command. In this folder the defaults come from the `package.json` and the `pear.json` of this repository, so give `--storage`, and give `--config` to `init`:
+
+```sh
+bare bin.mjs init --storage ~/.pear/metrics/<name> --config <project folder>/pear.json
+```
+
+Then start the collector with `npm start -- --storage ~/.pear/metrics/<name>`.
 
 Enable updates for local flow testing:
 
@@ -553,7 +578,7 @@ npx pear-install pear://<key>
 ## Scripts
 
 - `npm run inline-worker` - update the committed worker and its runtime dependencies (maintainers, see [Workers](#workers))
-- `npm start` - run the Bare CLI in dev mode (`bare bin.mjs --no-updates`)
+- `npm start` - run the collector in dev mode (`bare bin.mjs collect --no-updates`)
 - `npm run dev:network` - start a local test network and blind peer
 - `npm run dev:install` - start a fake install that sends samples
 - `npm test` - run `brittle-bare` tests
@@ -614,9 +639,11 @@ The platform-specific `make:<platform>-<arch>` scripts build unsigned standalone
 - `INVALID_URL: Invalid URL 'pear://<YOUR_KEY_HERE>'` means the placeholder `upgrade` link in `package.json` has not been replaced. Run `pear touch`, then put the generated `pear://...` link in `package.json`.
 - If updates do not trigger, verify `package.json` contains a valid `upgrade` Pear link and that peers are seeding the target drive.
 - If `npm run make` fails on unsupported hosts, run a specific `make:<platform>-<arch>` script or build on a supported host.
-- `no keys in <dir>: run with --init first` means that the storage directory has no `collector.json`. Make sure that `--storage` is correct. For a new app, run `--init`.
-- `<dir> already has keys` means that `--init` found `collector.json`. To print the tokens, use `--tokens`.
-- `no read token in <dir>` means that `collector.json` is from an earlier version. Run `--init` in a new storage directory.
+- `no keys in <dir>: run init first` means that the storage directory has no `collector.json`. Make sure that you are in the project folder of the app, or that `--storage` is correct. For a new app, run `init`.
+- `no package.json with a name in this folder: give --storage <dir>` means that the current folder is not the project folder of an app. Change to that folder, or give `--storage`.
+- `<dir> already has keys` means that `init` found `collector.json`. To print the tokens, use `tokens`.
+- `<file> already has a metrics token` means that `pear.json` has a token from an earlier `init`. To print the tokens of that app, use `tokens`. For new keys, see [Choose a scenario](#choose-a-scenario).
+- `no read token in <dir>` means that `collector.json` is from an earlier version. Run `init` in a new storage directory.
 - `skipped <log key>: no valid start` usually means that the install has an earlier version of pear-metrics.
 - If a new collector writes no totals, it is not a writer yet. Make sure that a collector that can write is online. The new collector asks again each minute.
 
