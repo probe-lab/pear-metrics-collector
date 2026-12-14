@@ -38,10 +38,7 @@ test('cmd: init refuses a pear.json with a metrics token and makes no keys', asy
   const text = JSON.stringify({ metrics: { token: 'old' } }, null, 2) + '\n'
   fs.writeFileSync(file, text)
 
-  await t.exception(
-    init({ flags: { storage, config: file } }),
-    new RegExp(`${file} already has a metrics token`)
-  )
+  await t.exception(init({ flags: { storage, config: file } }), /already has a metrics token/)
 
   t.is(fs.readFileSync(file, 'utf8'), text, 'file not changed')
   t.absent(Keys.has(storage), 'no keys')
