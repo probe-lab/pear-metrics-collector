@@ -57,6 +57,7 @@ It is built on the [hello-pear-bare] template:
   - [Updates](#updates)
   - [Workers](#workers)
 - [Peer-to-Peer Deployments](#peer-to-peer-deployments)
+  - [Release links](#release-links)
 - [Installing Distributables](#installing-distributables)
 - [Scripts](#scripts)
   - [Signing Standalones](#signing-standalones)
@@ -541,6 +542,21 @@ graph TD
     C --> L(7c. Set upgrade to Multisig Link)
     L --> Req
 ```
+
+### Release links
+
+| Link       | Value                                                         | Use                                                                                                       |
+| ---------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Stage      | `pear://5oppg6okmboutya5h1h8tgpzjuhybff55a6ta43ai8odbwirkrqo` | `pear stage` writes each build to this link first.                                                        |
+| Provision  | `pear://sdwsu6o77wsze315zesq7pawk6igtcyy8z8rfimrx1sy8n19gh8o` | `pear provision` copies one staged version to this link. A multisig request names a version of this link. |
+| Production | `pear://qcrz18pkny9itbnhpeygx4re3jebckkp4jk8dnbpdhrztfsfd3ho` | The `upgrade` link in `package.json`. Installs get their updates from it.                                 |
+
+The production link is the multisig link of `pear.json`, and `pear multisig link` prints it. It comes from `publicKeys`, `quorum` and `namespace`, so a change to one of them gives a different link. 
+
+> [!NOTE] 
+> The multisig has one signing key and a quorum of 1 for now. The production link changes when the final signers are set.
+
+The production link has no release yet.
 
 ## Installing Distributables
 
