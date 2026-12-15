@@ -42,6 +42,7 @@ jobs:
         with:
           channel: production
           host: ${{ matrix.host }}
+          signed: 'false' # unsigned until the release environment has the certificates
           standalone: '*'
           standalone_artifact_name: ${{ matrix.host }}
           macos_certificate_base64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
