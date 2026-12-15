@@ -43,6 +43,7 @@ jobs:
           channel: production
           host: ${{ matrix.host }}
           signed: 'false' # unsigned until the release environment has the certificates
+          sfw: ${{ matrix.host != 'win32-arm64' }} # setup-socket installs no Socket Firewall on Windows ARM64
           standalone: '*'
           standalone_artifact_name: ${{ matrix.host }}
           macos_certificate_base64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
