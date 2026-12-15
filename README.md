@@ -53,6 +53,7 @@ It is built on the [hello-pear-bare] template:
   - [Release](#release)
     - [Prerelease](#prerelease)
     - [Stable release](#stable-release)
+    - [Release to the stage link](#release-to-the-stage-link)
 - [Architecture](#architecture)
   - [Updates](#updates)
   - [Workers](#workers)
@@ -483,6 +484,57 @@ After the last prerelease:
 
 Later releases use `npm version patch`, `minor` or `major`. To start a new prerelease line, put `tag: alpha` back first, then run `npm version preminor --preid=alpha`. This keeps `latest` on the last stable version.
 
+#### Release to the stage link
+
+A stage release puts the build of one version on the stage link (see [Release links](#release-links)). Do the npm steps first, so that the version and its tag are on GitHub.
+
+1. Start the build for the six hosts and follow the run until it ends:
+
+   ```sh
+   gh workflow run build.yaml --ref main
+   gh run watch
+   ```
+
+   The last job, `Package by-arch`, makes the deployment folder and uploads it as the artifact `by-arch`. If a job fails with a network timeout, run `gh run rerun <run-id> --failed`.
+
+2. Download the artifact and unpack it:
+
+   ```sh
+   gh run download <run-id> -n by-arch -D out/artifact-<version>
+   mkdir -p out/deployment-<version>
+   tar -xzf out/artifact-<version>/by-arch.tar.gz -C out/deployment-<version>
+   ```
+
+   The folder has `package.json` and one program for each host in `by-arch/<host>/app/`.
+
+3. Do a dry run of the stage and read the list of changes:
+
+   ```sh
+   pear stage --dry-run pear://5oppg6okmboutya5h1h8tgpzjuhybff55a6ta43ai8odbwirkrqo ./out/deployment-<version>
+   ```
+
+4. Run the same command without `--dry-run`. The `Latest:` line of the output shows the versioned link of this build.
+
+5. Seed the stage link until the seed server has a full copy:
+
+   ```sh
+   pear seed --until-sync q4wmb67qe63dobyni563fq65draycxag6qzu5rhh5a6bcpcxw5my pear://5oppg6okmboutya5h1h8tgpzjuhybff55a6ta43ai8odbwirkrqo
+   ```
+
+   The key is the `Whoami` key of the seed server. `pear seed` shows it on the server.
+
+Run steps 3 to 5 on the machine that made the stage link.
+
+The builds have no signature. `build.yaml` sets `signed: 'false'` until the `release` environment on GitHub has the certificates.
+
+An installed collector does not take a stage build by itself, because its updater reads the production link. To get a stage build, install it again:
+
+```sh
+pear install pear://5oppg6okmboutya5h1h8tgpzjuhybff55a6ta43ai8odbwirkrqo
+```
+
+`pear provision` accepts only a version without a suffix, such as `0.1.0`. A version with `-alpha` thus stays on the stage link.
+
 ## Architecture
 
 ### Updates
@@ -551,9 +603,9 @@ graph TD
 | Provision  | `pear://sdwsu6o77wsze315zesq7pawk6igtcyy8z8rfimrx1sy8n19gh8o` | `pear provision` copies one staged version to this link. A multisig request names a version of this link. |
 | Production | `pear://qcrz18pkny9itbnhpeygx4re3jebckkp4jk8dnbpdhrztfsfd3ho` | The `upgrade` link in `package.json`. Installs get their updates from it.                                 |
 
-The production link is the multisig link of `pear.json`, and `pear multisig link` prints it. It comes from `publicKeys`, `quorum` and `namespace`, so a change to one of them gives a different link. 
+The production link is the multisig link of `pear.json`, and `pear multisig link` prints it. It comes from `publicKeys`, `quorum` and `namespace`, so a change to one of them gives a different link.
 
-> [!NOTE] 
+> [!NOTE]
 > The multisig has one signing key and a quorum of 1 for now. The production link changes when the final signers are set.
 
 The production link has no release yet.
