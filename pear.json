@@ -1,7 +1,7 @@
 {
   "multisig": {
-    "publicKeys": ["<PUBKEY_HERE>", "<PUBKEY_HERE>", "<PUBKEY_HERE>"],
+    "publicKeys": ["4hn4cwkemsku3eqgimp8p8nytnp991ki7zibef4ezkdyg6mnoxxo"],
     "namespace": "probe-lab/pear-metrics-collector",
-    "quorum": 2
+    "quorum": 1
   }
 }

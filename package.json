@@ -5,7 +5,7 @@
   "private": false,
   "main": "index.js",
   "bin": "bin.mjs",
-  "upgrade": "pear://eip5q9ritpug3f8cqqa8e3s1eka9j1rcs38pb848da7ofsqwjgio",
+  "upgrade": "pear://qcrz18pkny9itbnhpeygx4re3jebckkp4jk8dnbpdhrztfsfd3ho",
   "scripts": {
     "inline-worker": "npx inline-worker-module hello-pear-worker",
     "format": "prettier . --write",
