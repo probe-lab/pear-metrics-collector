@@ -87,7 +87,7 @@ All collectors of the app write to the same shared database. The collectors find
 
 ## Setup
 
-The examples run `pear-metrics-collector`, the standalone executable from `npm run make` or from [Installing Distributables](#installing-distributables). In a clone of this repository, run `bare bin.mjs` in its place (see [Start](#start)).
+The examples run `pear-metrics-collector`, the standalone executable from `npm run make` or from [Installing Distributables](#installing-distributables). In a clone of this repository, run `npm start --` in its place (see [Start](#start)).
 
 ### Create the keys
 
@@ -228,7 +228,7 @@ Without a command, `pear-metrics-collector` prints the help.
 | `--port <port>`          | `collect` | A random port            | Sets the UDP port of the DHT node. See [Run it on a server](#run-it-on-a-server) |
 | `--max-outage <minutes>` | `collect` | 60                       | After an outage up to this time, the collector reads the samples that it missed  |
 | `--retention <days>`     | `collect` | 7                        | Sets the time to keep each entry of an install log                               |
-| `--no-updates`           | `collect` | `npm start` gives it     | Disables the OTA updates for this run                                            |
+| `--no-updates`           | `collect` | Updates are on           | Disables the OTA updates for this run                                            |
 
 [docs/install-logs.md](docs/install-logs.md) explains `--max-outage` and `--retention`.
 
@@ -457,27 +457,16 @@ Copy the generated `pear://...` link into the `upgrade` field in `package.json`.
 
 ### Start
 
-Start app in development mode:
+`npm start` runs `bare bin.mjs`, the terminal app of this clone. Put the command and its options after `--`:
 
 ```sh
-npm start
+npm start -- init --storage ~/.pear/metrics/<name> --config <project folder>/pear.json
+npm start -- collect --storage ~/.pear/metrics/<name>
 ```
 
-`npm start` runs `bare bin.mjs collect --no-updates`, to avoid local dev binaries being swapped while you iterate.
+In this folder the defaults come from the `package.json` and the `pear.json` of this repository. Thus give `--storage`, and give `--config` to `init`.
 
-To run `init` or `tokens`, run `bare bin.mjs` with the command. In this folder the defaults come from the `package.json` and the `pear.json` of this repository, so give `--storage`, and give `--config` to `init`:
-
-```sh
-bare bin.mjs init --storage ~/.pear/metrics/<name> --config <project folder>/pear.json
-```
-
-Then start the collector with `npm start -- --storage ~/.pear/metrics/<name>`.
-
-Enable updates for local flow testing:
-
-```sh
-npm start -- --updates
-```
+`collect` starts with updates on. A clone does not replace its own program: only an installed build does. To also stay off the update channel, give `--no-updates`.
 
 ### Release
 
@@ -571,7 +560,7 @@ The worker uses `pear-runtime` and the configured `upgrade` link in `package.jso
 Per-run disable updates:
 
 ```sh
-npm start -- --no-updates
+npm start -- collect --storage ./collector --no-updates
 ```
 
 ### Workers
@@ -646,7 +635,7 @@ npx pear-install pear://<key>
 ## Scripts
 
 - `npm run inline-worker` - update the committed worker and its runtime dependencies (maintainers, see [Workers](#workers))
-- `npm start` - run the collector in dev mode (`bare bin.mjs collect --no-updates`)
+- `npm start` - run the terminal app of this clone (`bare bin.mjs`)
 - `npm run dev:network` - start a local test network and blind peer
 - `npm run dev:install` - start a fake install that sends samples
 - `npm test` - run `brittle-bare` tests
