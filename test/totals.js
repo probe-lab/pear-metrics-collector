@@ -216,6 +216,77 @@ test('totals: skips a sample with a counter that drops', async (t) => {
   t.alike((await total(collector)).dht.game.requests, { responses: 10, timeouts: 1 })
 })
 
+test('totals: app counters are added up over installs, per label value', async (t) => {
+  const { collector, send } = await startTotals(t, 2)
+  const app = (started, win, loss) => ({
+    app: { games_started_total: started, games_ended_total: { result: { win, loss } } }
+  })
+
+  await send(0, sample({}, app(2, 1, 0)))
+  await send(0, sample({}, app(5, 2, 1)))
+  await send(1, sample({}, app(3, 0, 3)))
+  await collector.summarize()
+
+  t.alike((await total(collector)).app, {
+    games_started_total: 8,
+    games_ended_total: { result: { win: 2, loss: 4 } }
+  })
+})
+
+test('totals: app counters with two labels, and from 0 after a restart', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const ended = (solo, duo) => ({
+    app: { ended_total: { result: { win: { mode: { solo, duo } } } } }
+  })
+
+  await send(0, sample({}, ended(1, 2)))
+  await send(0, sample({}, ended(4, 2)))
+  await send(0, sample({}, { ...ended(1, 1), start: TIME - MINUTE }))
+  await collector.summarize()
+
+  t.alike((await total(collector)).app, {
+    ended_total: { result: { win: { mode: { solo: 5, duo: 3 } } } }
+  })
+})
+
+test('totals: skips a sample with an app counter that drops', async (t) => {
+  const { collector, send } = await startTotals(t, 1)
+  const reasons = []
+  collector.on('skip', (key, reason) => reasons.push(reason))
+
+  await send(0, sample({}, { app: { a_total: { result: { win: 3 } } } }))
+  await send(0, sample({}, { app: { a_total: { result: { win: 2 } } } }))
+  await collector.summarize()
+
+  t.alike(reasons, ['a counter dropped'])
+  t.alike((await total(collector)).app, { a_total: { result: { win: 3 } } })
+})
+
+test('totals: app counters that are new or change their labels count in full', (t) => {
+  const { change } = types.counters
+
+  t.alike(change({ a_total: 3, b_total: 2 }, { a_total: 1 }), { a_total: 2, b_total: 2 })
+  t.alike(
+    change({ a_total: { result: { win: 2, loss: 1 } } }, { a_total: { result: { win: 1 } } }),
+    { a_total: { result: { win: 1, loss: 1 } } }
+  )
+  t.alike(change({ a_total: { result: { win: 2 } } }, { a_total: 5 }), {
+    a_total: { result: { win: 2 } }
+  })
+  t.alike(change({ a_total: 2 }, { a_total: { result: { win: 5 } } }), { a_total: 2 })
+})
+
+test('totals: app counters of installs that disagree add up in any order', (t) => {
+  const { count } = types.counters
+  const values = [{ a_total: 3 }, { a_total: { result: { win: 1 } } }, { a_total: 2, b_total: 1 }]
+  const expected = { a_total: 5, b_total: 1 }
+
+  t.alike(count(values), expected)
+  t.alike(count([...values].reverse()), expected)
+  t.alike(count([values[1], values[0], values[2]]), expected)
+  t.alike(values[1], { a_total: { result: { win: 1 } } }, 'input not changed')
+})
+
 test('totals: counters go on when the collector restarts', async (t) => {
   const store = new Corestore(await tmp(t))
   t.teardown(() => store.close())
@@ -544,7 +615,14 @@ test('totals: skips samples with bad input', async (t) => {
     { ...good, loopLag: 1 },
     { ...good, loopLag: { p50: '1' } },
     { ...good, loopLag: { p99: [1] } },
-    { ...good, swarms: { 'a/b': {} } }
+    { ...good, swarms: { 'a/b': {} } },
+    { ...good, app: [] },
+    { ...good, app: { 'a/b': 1 } },
+    { ...good, app: { a_total: -1 } },
+    { ...good, app: { a_total: '1' } },
+    { ...good, app: { a_total: { result: 1 } } },
+    { ...good, app: { a_total: { result: { 'a b': 1 } } } },
+    { ...good, app: { a_total: { result: { win: { mode: [] } } } } }
   ]
   for (const value of bad) await send(0, value)
   await collector.summarize()
